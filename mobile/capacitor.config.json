@@ -1,0 +1,17 @@
+{
+  "appId": "com.waynur.app",
+  "appName": "Waynur",
+  "webDir": "www",
+  "server": {
+    "url": "https://waynur.com/app",
+    "cleartext": false,
+    "allowNavigation": [
+      "waynur.com",
+      "www.waynur.com"
+    ],
+    "errorPath": "index.html"
+  },
+  "android": {
+    "allowMixedContent": false
+  }
+}

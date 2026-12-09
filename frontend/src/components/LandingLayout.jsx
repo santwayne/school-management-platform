@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { Menu, X, Instagram, ChevronDown } from 'lucide-react';
 import { FEATURE_PAGES } from '../data/featurePages';
 import logoFull from '../assets/waynur-logo.png';
+import { inApp } from '../native';
 
 const NAV_LINKS = [
   { label: 'Features', to: '/features' },
@@ -190,6 +191,18 @@ export function LandingFooter() {
 }
 
 export default function LandingLayout({ children }) {
+  // Inside the Android app the marketing menu and footer are left out:
+  // students only need the logo and the login form.
+  if (inApp()) {
+    return (
+      <div className="min-h-screen bg-cream text-ink font-sans flex flex-col">
+        <header className="h-16 flex items-center justify-center border-b border-cream-deep/60">
+          <img src={logoFull} alt="Waynur" className="h-10 w-auto" />
+        </header>
+        <main className="flex-1 flex flex-col">{children}</main>
+      </div>
+    );
+  }
   return (
     <div className="min-h-screen bg-cream text-ink font-sans flex flex-col">
       <LandingNav />

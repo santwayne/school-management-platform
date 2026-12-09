@@ -3,6 +3,7 @@ import { Send, Mic, MicOff, Keyboard, Sparkles, RotateCcw, Volume2, VolumeX } fr
 import { apiRequest } from '../api';
 import { useAuth } from '../AuthContext';
 import StudentShell from './StudentShell';
+import { nativeVoiceAvailable, nativeListen, nativeStopListening, nativeSpeak, nativeStopSpeaking } from '../native';
 
 const SUBJECTS = [
   { key: 'math', name: 'Math', emoji: '🧮' },
@@ -226,8 +227,12 @@ function InAppVoiceTutorPanel({ onTranscript, loading, lastTutorReply }) {
   const [error, setError] = useState('');
   const recognitionRef = useRef(null);
   const spokenRepliesRef = useRef(new Set());
+  // Android app: the WebView has no Web Speech API, so the phone's own
+  // recogniser / text-to-speech are used through Capacitor (see native.js).
+  const native = useRef(nativeVoiceAvailable()).current;
 
   useEffect(() => {
+    if (native) return undefined;
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRecognition || !window.speechSynthesis) {
       setSupported(false);
@@ -263,6 +268,11 @@ function InAppVoiceTutorPanel({ onTranscript, loading, lastTutorReply }) {
     return () => recognition.stop();
   }, [onTranscript]);
 
+  // App: stop the mic and any reading-aloud when the student leaves the tutor.
+  useEffect(() => () => {
+    if (native) { nativeStopListening(); nativeStopSpeaking(); }
+  }, [native]);
+
   // Speak each new tutor reply aloud automatically, once, using the
   // device's own speech synthesis — no cloud call, no per-word cost.
   useEffect(() => {
@@ -270,16 +280,42 @@ function InAppVoiceTutorPanel({ onTranscript, loading, lastTutorReply }) {
     if (spokenRepliesRef.current.has(lastTutorReply)) return;
     spokenRepliesRef.current.add(lastTutorReply);
 
+    if (native) {
+      setSpeaking(true);
+      nativeSpeak(lastTutorReply).catch(() => {}).finally(() => setSpeaking(false));
+      return;
+    }
     const utterance = new SpeechSynthesisUtterance(lastTutorReply);
     utterance.lang = 'en-IN';
     utterance.onstart = () => setSpeaking(true);
     utterance.onend = () => setSpeaking(false);
     window.speechSynthesis.cancel(); // don't overlap with a previous reply
     window.speechSynthesis.speak(utterance);
-  }, [lastTutorReply, speakEnabled, supported]);
+  }, [lastTutorReply, speakEnabled, supported, native]);
 
-  const toggleListening = () => {
+  const toggleListening = async () => {
     setError('');
+    if (native) {
+      if (listening) {
+        await nativeStopListening();
+        setListening(false);
+        return;
+      }
+      await nativeStopSpeaking();
+      setSpeaking(false);
+      setListening(true);
+      try {
+        const text = await nativeListen();
+        if (text) onTranscript(text);
+      } catch (e) {
+        if (e?.message === 'permission') setError('Microphone permission was denied. Allow it in the phone settings for Waynur.');
+        else if (e?.message === 'unavailable') setError("Voice isn't available on this phone. Use text chat instead.");
+        // Anything else (e.g. nothing was heard) just ends listening quietly.
+      } finally {
+        setListening(false);
+      }
+      return;
+    }
     if (listening) {
       recognitionRef.current?.stop();
       setListening(false);
@@ -323,7 +359,10 @@ function InAppVoiceTutorPanel({ onTranscript, loading, lastTutorReply }) {
 
       <button
         onClick={() => {
-          if (speaking) window.speechSynthesis.cancel();
+          if (speaking) {
+            if (native) nativeStopSpeaking();
+            else window.speechSynthesis.cancel();
+          }
           setSpeakEnabled((v) => !v);
         }}
         className="text-xs text-ink-soft inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full hover:bg-cream-deep/40"
