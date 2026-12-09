@@ -63,13 +63,19 @@ export default function StudentAttendance() {
           <p className="text-sm text-ink-soft">Loading…</p>
         ) : (
           <>
-            <section className="rounded-3xl p-6 bg-gradient-to-br from-terracotta to-terracotta-deep text-white flex flex-wrap items-center gap-6">
+            <section className="rounded-3xl p-5 sm:p-6 bg-gradient-to-br from-terracotta to-terracotta-deep text-white flex flex-col sm:flex-row sm:items-center gap-5">
               <div>
                 <div className="text-sm opacity-90">Attendance percentage</div>
-                <div className="font-display text-4xl">{summary?.percentage !== null && summary?.percentage !== undefined ? `${summary.percentage}%` : '—'}</div>
-                <div className="text-sm opacity-90 mt-1">{summary?.total || 0} days marked in this range</div>
+                {summary?.total ? (
+                  <>
+                    <div className="font-display text-4xl">{`${summary.percentage}%`}</div>
+                    <div className="text-sm opacity-90 mt-1">{summary.total} days marked in this range</div>
+                  </>
+                ) : (
+                  <div className="text-base mt-1">No attendance marked yet in this range.</div>
+                )}
               </div>
-              <div className="ml-auto grid grid-cols-3 gap-4 text-center">
+              <div className="sm:ml-auto grid grid-cols-3 gap-2 text-center bg-white/10 rounded-2xl p-3 sm:bg-transparent sm:p-0 sm:gap-4">
                 <div>
                   <div className="text-xs opacity-80">Present</div>
                   <div className="font-display text-2xl">{summary?.present ?? '—'}</div>
@@ -86,19 +92,19 @@ export default function StudentAttendance() {
             </section>
 
             <section className="rounded-2xl bg-white border border-cream-deep/60 p-5 space-y-4">
-              <div className="flex flex-wrap items-end gap-3">
-                <label className="text-sm">
+              <div className="grid grid-cols-2 sm:flex sm:flex-wrap sm:items-end gap-3">
+                <label className="text-sm min-w-0">
                   <span className="block text-xs font-medium text-ink-soft mb-1">From</span>
-                  <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} className="px-3 py-2 rounded-lg border border-cream-deep bg-white text-sm" />
+                  <input type="date" value={from} max={to || undefined} onChange={(e) => setFrom(e.target.value)} className="w-full min-h-[42px] px-3 py-2 rounded-lg border border-cream-deep bg-white text-sm" />
                 </label>
-                <label className="text-sm">
+                <label className="text-sm min-w-0">
                   <span className="block text-xs font-medium text-ink-soft mb-1">To</span>
-                  <input type="date" value={to} onChange={(e) => setTo(e.target.value)} className="px-3 py-2 rounded-lg border border-cream-deep bg-white text-sm" />
+                  <input type="date" value={to} min={from || undefined} onChange={(e) => setTo(e.target.value)} className="w-full min-h-[42px] px-3 py-2 rounded-lg border border-cream-deep bg-white text-sm" />
                 </label>
-                <button onClick={load} className="px-4 py-2 rounded-lg bg-terracotta text-primary-foreground text-sm font-medium hover:bg-terracotta-deep transition">
+                <button onClick={load} disabled={Boolean(from) !== Boolean(to)} className="col-span-2 sm:col-span-1 min-h-[42px] px-4 py-2 rounded-lg bg-terracotta text-primary-foreground text-sm font-medium hover:bg-terracotta-deep transition disabled:opacity-50">
                   Apply
                 </button>
-                <span className="text-xs text-ink-soft">Defaults to the last 365 days if left blank.</span>
+                <span className="col-span-2 text-xs text-ink-soft">{Boolean(from) !== Boolean(to) ? 'Pick both dates.' : 'Leave both blank to see the last 365 days.'}</span>
               </div>
 
               <div className="rounded-xl border border-cream-deep/70 overflow-hidden">

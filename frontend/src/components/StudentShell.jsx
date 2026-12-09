@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { Home, Sparkles, BookOpen, TrendingUp, Trophy, Flame, Zap, NotebookPen, LogOut, Bell, GalleryHorizontal, PlaneTakeoff, FileText, CalendarCheck2, GraduationCap, Library } from 'lucide-react';
+import { Home, Sparkles, BookOpen, TrendingUp, Trophy, Flame, Zap, NotebookPen, LogOut, Bell, GalleryHorizontal, PlaneTakeoff, FileText, CalendarCheck2, GraduationCap, Library, LayoutGrid, X } from 'lucide-react';
 import { useAuth } from '../AuthContext';
 import { apiRequest } from '../api';
 import WaynurMark from './WaynurMark';
@@ -41,7 +41,9 @@ function StudentNotificationBell() {
       {open && (
         <>
           <div className="fixed inset-0 z-10" onClick={() => setOpen(false)} />
-          <div className="absolute right-0 mt-2 w-72 bg-white rounded-2xl border border-cream-deep/70 shadow-xl z-20 max-h-96 overflow-y-auto">
+          {/* Phones: full-width panel under the header (the bell is not at the
+              screen edge, so a right-anchored 288px box ran off the left side). */}
+          <div className="fixed left-3 right-3 top-16 sm:absolute sm:left-auto sm:right-0 sm:top-auto sm:mt-2 sm:w-80 bg-white rounded-2xl border border-cream-deep/70 shadow-xl z-30 max-h-[70vh] overflow-y-auto">
             <div className="px-4 py-3 border-b border-cream-deep/60 font-display text-sm text-ink">Notifications</div>
             {feed?.notifications?.length === 0 && (
               <div className="px-4 py-6 text-sm text-ink-soft text-center">Nothing yet.</div>
@@ -50,11 +52,12 @@ function StudentNotificationBell() {
               <button
                 key={n.id}
                 onClick={() => markRead(n.id)}
-                className={`w-full text-left px-4 py-3 text-sm border-b border-cream-deep/40 last:border-0 hover:bg-cream-deep/30 ${
+                className={`w-full text-left px-4 py-3 text-sm border-b border-cream-deep/40 last:border-0 hover:bg-cream-deep/30 flex gap-2 ${
                   n.is_read ? 'text-ink-soft' : 'text-ink font-medium'
                 }`}
               >
-                {n.title || n.body}
+                <span className={`mt-1.5 w-2 h-2 rounded-full shrink-0 ${n.is_read ? 'bg-transparent' : 'bg-terracotta'}`} />
+                <span className="min-w-0 break-words">{n.title || n.body}</span>
               </button>
             ))}
           </div>
@@ -66,7 +69,7 @@ function StudentNotificationBell() {
 
 const NAV = [
   { to: '/student', label: 'Home', icon: Home, exact: true },
-  { to: '/tutor', label: 'Ask AI Tutor', icon: Sparkles },
+  { to: '/tutor', label: 'Ask AI Tutor', short: 'AI Tutor', icon: Sparkles },
   { to: '/homework', label: 'Homework', icon: BookOpen },
   { to: '/attendance', label: 'Attendance', icon: CalendarCheck2 },
   { to: '/notes', label: 'Notes', icon: NotebookPen },
@@ -74,10 +77,16 @@ const NAV = [
   { to: '/certificates', label: 'Certificates', icon: FileText },
   { to: '/results', label: 'Results', icon: GraduationCap },
   { to: '/library', label: 'Library', icon: Library },
-  { to: '/progress', label: 'My Progress', icon: TrendingUp },
+  { to: '/progress', label: 'My Progress', short: 'Progress', icon: TrendingUp },
   { to: '/rewards', label: 'Rewards', icon: Trophy },
   { to: '/student/leave', label: 'Leave', icon: PlaneTakeoff },
 ];
+
+// Phone bottom bar: 4 tabs + "More". All 12 used to be squeezed into one
+// row, so labels ran into each other ("HomeworkAttendance"), "Ask AI Tutor"
+// wrapped onto 3 lines and the last items were cut off the screen.
+const PRIMARY = ['/student', '/tutor', '/homework', '/attendance'];
+const isActive = (item, pathname) => (item.exact ? pathname === item.to : pathname.startsWith(item.to));
 
 function initials(name) {
   if (!name) return '?';
@@ -96,6 +105,12 @@ export default function StudentShell({ children }) {
     // disagrees with what the student sees when they open Homework.
     apiRequest('/api/student/homework').then(setHomework).catch(() => {});
   }, [pathname]); // refetch on nav so streak/XP/homework stay current as the student does things
+
+  const [moreOpen, setMoreOpen] = useState(false);
+  useEffect(() => setMoreOpen(false), [pathname]);
+  const primaryItems = NAV.filter((i) => PRIMARY.includes(i.to));
+  const moreItems = NAV.filter((i) => !PRIMARY.includes(i.to));
+  const moreActive = moreItems.some((i) => isActive(i, pathname));
 
   const homeworkDone = homework ? homework.filter((h) => h.done).length : 0;
   const homeworkTotal = homework ? homework.length : 0;
@@ -151,7 +166,7 @@ export default function StudentShell({ children }) {
       </aside>
 
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="sticky top-0 z-10 flex items-center gap-3 px-5 lg:px-8 py-3 bg-cream/85 backdrop-blur border-b border-cream-deep/60">
+        <header className="sticky top-0 z-20 flex items-center gap-3 px-4 sm:px-5 lg:px-8 py-3 bg-cream/85 backdrop-blur border-b border-cream-deep/60">
           <div className="lg:hidden flex items-center gap-2">
             <WaynurMark className="h-8 w-8" />
           </div>
@@ -177,25 +192,70 @@ export default function StudentShell({ children }) {
           </div>
         </header>
 
-        <main className="flex-1 px-5 lg:px-8 py-6 pb-28 lg:pb-8 max-w-[1200px] w-full space-y-6">
+        <main className="flex-1 px-4 sm:px-5 lg:px-8 py-5 sm:py-6 pb-[calc(6rem+env(safe-area-inset-bottom))] lg:pb-8 max-w-[1200px] w-full space-y-6 overflow-x-hidden">
           {children}
         </main>
 
-        <nav className="lg:hidden fixed bottom-0 inset-x-0 z-20 bg-white/95 backdrop-blur border-t border-cream-deep/70 px-2 py-2 flex justify-around">
-          {NAV.map((item) => {
-            const active = item.exact ? pathname === item.to : pathname.startsWith(item.to);
+        {moreOpen && (
+          <div className="lg:hidden fixed inset-0 z-30" role="dialog" aria-label="More">
+            <div className="absolute inset-0 bg-black/30" onClick={() => setMoreOpen(false)} />
+            <div className="absolute inset-x-0 bottom-0 bg-white rounded-t-3xl px-4 pt-3 pb-[calc(5.5rem+env(safe-area-inset-bottom))] shadow-2xl">
+              <div className="flex items-center justify-between px-1 pb-2">
+                <span className="font-display text-lg">More</span>
+                <button onClick={() => setMoreOpen(false)} className="p-2 rounded-full hover:bg-cream-deep/60" aria-label="Close">
+                  <X className="w-5 h-5 text-ink-soft" />
+                </button>
+              </div>
+              <div className="grid grid-cols-4 gap-2">
+                {moreItems.map((item) => {
+                  const active = isActive(item, pathname);
+                  const Icon = item.icon;
+                  return (
+                    <Link
+                      key={item.to}
+                      to={item.to}
+                      className={`flex flex-col items-center gap-1.5 py-3 rounded-2xl text-[11px] font-medium text-center leading-tight ${active ? 'bg-terracotta/10 text-terracotta-deep' : 'text-ink-soft hover:bg-cream'}`}
+                    >
+                      <Icon className="w-6 h-6" />
+                      {item.short || item.label}
+                    </Link>
+                  );
+                })}
+                <button onClick={logout} className="flex flex-col items-center gap-1.5 py-3 rounded-2xl text-[11px] font-medium text-ink-soft hover:bg-cream">
+                  <LogOut className="w-6 h-6" />
+                  Log out
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        <nav className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur border-t border-cream-deep/70 px-1 pt-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))] grid grid-cols-5">
+          {primaryItems.map((item) => {
+            const active = isActive(item, pathname);
             const Icon = item.icon;
             return (
               <Link
                 key={item.to}
                 to={item.to}
-                className={`flex flex-col items-center gap-0.5 px-2 py-1.5 rounded-xl text-[10px] font-medium min-w-14 ${active ? 'text-terracotta' : 'text-ink-soft'}`}
+                className={`flex flex-col items-center gap-1 py-1.5 rounded-xl text-[11px] font-medium leading-none whitespace-nowrap ${active ? 'text-terracotta' : 'text-ink-soft'}`}
               >
-                <Icon className={`w-5 h-5 ${active ? 'scale-110' : ''} transition-transform`} />
-                {item.label}
+                <span className={`flex items-center justify-center w-12 h-7 rounded-full transition ${active ? 'bg-terracotta/10' : ''}`}>
+                  <Icon className="w-5 h-5" />
+                </span>
+                {item.short || item.label}
               </Link>
             );
           })}
+          <button
+            onClick={() => setMoreOpen((o) => !o)}
+            className={`flex flex-col items-center gap-1 py-1.5 rounded-xl text-[11px] font-medium leading-none ${moreOpen || moreActive ? 'text-terracotta' : 'text-ink-soft'}`}
+          >
+            <span className={`flex items-center justify-center w-12 h-7 rounded-full transition ${moreOpen || moreActive ? 'bg-terracotta/10' : ''}`}>
+              <LayoutGrid className="w-5 h-5" />
+            </span>
+            More
+          </button>
         </nav>
       </div>
     </div>
