@@ -172,15 +172,16 @@ export async function sendDueSubstitutionAlerts(schoolId, { today = null, nowTim
     if (!claimed.rowCount) continue; // another run got there first
     try {
       const notice = await noticeFor(row, today);
-      await sendTemplateMessage(
-        schoolId,
-        String(row.whatsapp_number).replace(/^\+/, ''),
-        process.env.WHATSAPP_SUBSTITUTION_TEMPLATE || 'substitution_assigned',
-        'en',
-        // The approved template puts its own full stop after {{2}}, so the
-        // notice's closing one is dropped ("…for Amanpreet Singh.. The lesson…").
-        [row.substitute_name, notice.body.slice(0, 500).replace(/[.\s]+$/, '')]
-      );
+      const { sendStaffWhatsApp } = await import('./staffAlerts.js');
+      // The approved template puts its own full stop after {{2}}, so the
+      // notice's closing one is dropped ("…for Amanpreet Singh.. The lesson…").
+      const body = notice.body.slice(0, 500).replace(/[.\s]+$/, '');
+      const out = await sendStaffWhatsApp({
+        schoolId, phone: row.whatsapp_number, kind: 'substitution', template: process.env.WHATSAPP_SUBSTITUTION_TEMPLATE || 'substitution_assigned',
+        params: [row.substitute_name, body], recipientRole: 'teacher', recipientTeacherId: row.substitute_teacher_id,
+        title: `Substitution: ${row.substitute_name}`, refType: 'substitution', refId: row.id,
+      });
+      if (!out.ok) throw new Error(out.error || 'not sent');
       sent += 1;
     } catch (err) {
       failed += 1;

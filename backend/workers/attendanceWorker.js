@@ -51,7 +51,7 @@ async function handleSendNotification({ attendanceId, parentId, parentPhone, par
   );
 }
 
-async function handleEscalation({ parentId, parentPhone, parentLanguage, studentName, notificationLogId }) {
+export async function handleEscalation({ attendanceId, parentId, parentPhone, parentLanguage, studentName, notificationLogId }) {
   // If the parent already replied within the window, cancel the escalation.
   const logRes = await pool.query('SELECT status, replied_at FROM notification_log WHERE id = $1', [
     notificationLogId,
@@ -59,7 +59,19 @@ async function handleEscalation({ parentId, parentPhone, parentLanguage, student
   const log = logRes.rows[0];
   if (log && (log.replied_at || log.status === 'REPLIED')) {
     console.log(`Notification ${notificationLogId} already replied to — skipping voice escalation.`);
-    return;
+    return { skipped: 'replied' };
+  }
+  if (log && log.status === 'ESCALATED') return { skipped: 'already called' };
+  // The teacher may have corrected the register (absent → present / late)
+  // after the alert went out. Never call a parent to say their child is
+  // absent when the register now says otherwise.
+  if (attendanceId) {
+    const att = await pool.query('SELECT status FROM attendance WHERE id = $1', [attendanceId]);
+    if (!att.rowCount || att.rows[0].status !== 'absent') {
+      await pool.query(`UPDATE notification_log SET status = 'CANCELLED' WHERE id = $1 AND status IN ('SENT', 'FAILED', 'DELIVERED')`, [notificationLogId]).catch(() => {});
+      console.log(`Attendance ${attendanceId} is no longer absent — voice escalation cancelled.`);
+      return { skipped: 'no longer absent' };
+    }
   }
 
   let outcome = 'triggered';

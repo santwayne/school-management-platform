@@ -48,7 +48,7 @@ export function detectLanguage(text) {
   const t = String(text || '');
   if (/[\u0A00-\u0A7F]/.test(t)) return 'pa';
   if (/[\u0900-\u097F]/.test(t)) return 'hi';
-  if (/\b(hai|hain|kya|kitni|kitna|ji|bachha|bacha|beta|beti|chahiye|mera|meri|nahi|haan|karna|kaise|kab|aap)\b/i.test(t)) return 'hinglish';
+  if (/\b(hai|hain|kya|kitni|kitna|kitne|ji|bachha|bacha|beta|beti|chahiye|chaiye|mera|meri|nahi|nhi|haan|karna|krna|krni|kaise|kab|aap|hoga|hogi|dena|batao|bataye)\b/i.test(t)) return 'hinglish';
   return 'en';
 }
 
@@ -56,12 +56,13 @@ export function parseYesNo(text) {
   const t = String(text || '').trim().toLowerCase();
   // Devanagari / Gurmukhi answers (\b doesn't work outside ASCII).
   if (/(नहीं|नही|ਨਹੀਂ|ਨਹੀ)/.test(t)) return false;
+  if (/^(nhi|ni|nai|nahi|nahin|no|na)[.! ]*$/.test(t)) return false;
   if (/^(हाँ|हां|जी|ਹਾਂ|ਜੀ)/.test(t) || /(चाहिए|ਚਾਹੀਦੀ|ਚਾਹੀਦਾ)/.test(t)) return true;
   if (/^(y|yes|yeah|yep|haan|han|ha|ji|ji haan|haanji|hanji|chahiye|required|need|ok|sure)\b/.test(t) || /\bhaan\b|\byes\b|\bchahiye\b/.test(t)) {
-    if (/\b(no|nahi|nahin|not|mat)\b/.test(t)) return false;
+    if (/\b(no|nahi|nahin|nhi|ni|not|mat)\b/.test(t)) return false;
     return true;
   }
-  if (/\b(no|nahi|nahin|nope|not required|nai|na)\b/.test(t)) return false;
+  if (/\b(no|nahi|nahin|nhi|nhin|ni|nope|not required|nai|na|nahi chahiye|mat)\b/.test(t)) return false;
   return null;
 }
 
@@ -71,7 +72,7 @@ export function quickIntent(text) {
   if (/^(stop|unsubscribe|band karo|mat bhejo|stop messages)$/.test(t)) return 'opt_out';
   if (/^(start|resume)$/.test(t)) return 'opt_in';
   if (/^[1-3]$/.test(t)) return 'choose_option';
-  if (/\b(fee|fees|fess|kitni fee|charges|cost|kharcha|फीस)\b/.test(t)) return 'ask_fee';
+  if (/\b(fee|fees|fess|fe|fis|kitni fee|charges|cost|kharcha|kharch)\b|फीस/.test(t)) return 'ask_fee';
   if (/\b(call me|talk to|baat karni|baat karo|human|person|manager|principal)\b/.test(t)) return 'wants_human';
   if (/\b(visit|dekhna|see the school|campus|tour|milna)\b/.test(t)) return 'book_visit';
   return null;
@@ -90,7 +91,7 @@ export function quickIntent(text) {
 // school (or null) with two booleans worked out in SQL: recent_inbound (they
 // wrote to the admission assistant in the last 30 min) and recent_outbound
 // (the admission side wrote to them in the last 2 h).
-const ADMISSION_WORDS = /\b(admissions?|campus\s+(visit|tour)|school\s+(visit|tour)|da?akh?il[ae]|da?akhla)\b|दाखिला|दाख़िला|दाखला|एडमिशन|ਦਾਖਲਾ|ਦਾਖ਼ਲਾ|ਐਡਮਿਸ਼ਨ/i;
+const ADMISSION_WORDS = /\b(admissions?|admision|admisson|addmission|admisions?|admsn|campus\s+(visit|tour)|school\s+(visit|tour)|da?akh?il[ae]|da?akhla)\b|दाखिला|दाख़िला|दाखला|एडमिशन|ਦਾਖਲਾ|ਦਾਖ਼ਲਾ|ਐਡਮਿਸ਼ਨ/i;
 const VISIT_WORDS = /\b(visit|tour|campus)\b/i;
 
 export function parentMessageIsForAdmissions({ text, enquiry = null } = {}) {

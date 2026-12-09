@@ -70,7 +70,14 @@ export async function sendStudentNoteNow({ studentId, testId }) {
   }
 
   try {
-    await sendTextMessage(student.school_id, teacher.phone, `📋 Student note — ${student.name}\n\n${note}`);
+    const { sendStaffWhatsApp, SCHOOL_NOTICE_TEMPLATE } = await import('./staffAlerts.js');
+    const schoolName = (await pool.query('SELECT name FROM schools WHERE id = $1', [student.school_id])).rows[0]?.name || 'your school';
+    const out = await sendStaffWhatsApp({
+      schoolId: student.school_id, phone: teacher.phone, kind: 'student_note', template: SCHOOL_NOTICE_TEMPLATE,
+      params: [schoolName, `Student note for ${student.name}: ${note}`], fallbackText: `📋 Student note — ${student.name}\n\n${note}`,
+      recipientRole: 'teacher', recipientTeacherId: teacher.id, title: `Student note: ${student.name}`, refType: 'student', refId: student.id,
+    });
+    if (!out.ok) throw new Error(out.error || 'not sent');
     console.log(`[studentNoteService] Sent note for ${student.name} to ${teacher.name}`);
     return { sent: true, teacherId: teacher.id };
   } catch (err) {

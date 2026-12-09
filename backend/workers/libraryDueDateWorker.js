@@ -81,12 +81,13 @@ async function handleDailyDigest() {
       [schoolId]
     );
 
+    const { sendStaffWhatsApp } = await import('../services/staffAlerts.js');
     for (const contact of contacts.rows) {
-      try {
-        await sendTemplateMessage(schoolId, contact.whatsapp_number, LIBRARY_DIGEST_TEMPLATE, 'en', params);
-      } catch (err) {
-        console.error(`Library digest send failed for school ${schoolId}:`, err.message);
-      }
+      // Logged in Messages sent; a failure shows in the inbox, not just the server log.
+      await sendStaffWhatsApp({
+        schoolId: Number(schoolId), phone: contact.whatsapp_number, kind: 'library_digest', template: LIBRARY_DIGEST_TEMPLATE,
+        params, recipientRole: 'library', title: `Library: ${digest.overdueItems.length} overdue`,
+      });
     }
   }
 }

@@ -1,4 +1,5 @@
 import { Worker } from 'bullmq';
+import { istToday } from '../utils/aiAutomation.js';
 import { connection } from '../config/queue.js';
 import pool from '../config/db.js';
 
@@ -6,7 +7,7 @@ const worker = new Worker(
   'TeacherAttendanceQueue',
   async (job) => {
     console.log(`Processing teacher attendance aggregation job: ${job.id}`);
-    const today = new Date().toISOString().split('T')[0];
+    const today = istToday();
 
     // One row per teacher who actually punched today — first/last punch time.
     const punches = await pool.query(

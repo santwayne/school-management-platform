@@ -1,4 +1,5 @@
 import express from 'express';
+import { sendNoticeMessage } from '../services/staffAlerts.js';
 import pool from '../config/db.js';
 import { requireAuth, requirePrincipal } from '../middleware/auth.js';
 import { sendClassNoteNow } from '../services/classNoteService.js';
@@ -133,9 +134,12 @@ router.post('/staff-broadcast', requireAuth, requirePrincipal, async (req, res) 
     );
 
     const results = [];
+    const schoolName = (await pool.query('SELECT name FROM schools WHERE id = $1', [schoolId])).rows[0]?.name;
     for (const t of teachers.rows) {
       try {
-        await sendTextMessage(schoolId, t.whatsapp_number, message);
+        // Template first: plain text never reached teachers who had not
+        // written to the school number in the last 24 hours.
+        await sendNoticeMessage(schoolId, t.whatsapp_number, { from: schoolName, text: message });
         results.push({ teacher_id: t.id, status: 'SENT' });
       } catch (err) {
         results.push({ teacher_id: t.id, status: 'FAILED', error: err.message });

@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { istToday } from '../utils/aiAutomation.js';
 import PDFDocument from 'pdfkit';
 import { PutObjectCommand } from '@aws-sdk/client-s3';
 import pool from '../config/db.js';
@@ -60,7 +61,7 @@ export function formatSerial(type, year, n) {
 
 async function studentFacts(client, studentId, schoolId) {
   const r = await client.query(
-    `SELECT s.id, s.name, s.class_id, c.name AS class_name, c.section, p.name AS parent_name, p.phone AS parent_phone, p.opt_in_status,
+    `SELECT s.id, s.name, s.class_id, c.name AS class_name, c.section, p.id AS parent_id, p.name AS parent_name, p.phone AS parent_phone, p.opt_in_status,
             sp.date_of_birth, sp.admission_date, sp.gender
      FROM students s LEFT JOIN classes c ON c.id = s.class_id LEFT JOIN parents p ON p.id = s.parent_id
      LEFT JOIN student_profiles sp ON sp.student_id = s.id
@@ -116,7 +117,7 @@ export async function issueCertificate(schoolId, requestId, { issuedBy = null } 
         gender: student.gender,
       },
       dues_at_issue: Number(student.dues),
-      issued_on: new Date().toISOString().slice(0, 10),
+      issued_on: istToday(),
     };
     const ins = await client.query(
       `INSERT INTO issued_certificates (school_id, student_id, request_id, cert_type, serial, verify_code, data, issued_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
@@ -154,7 +155,11 @@ export async function issueCertificate(schoolId, requestId, { issuedBy = null } 
       try {
         await sendTemplateMessage(schoolId, phone, process.env.WHATSAPP_CERTIFICATE_TEMPLATE || 'certificate_ready', 'en', [student.name, data.title, serial]);
       } catch (err) {
-        console.error(`[certificates] WhatsApp template for request ${requestId} failed:`, err.response?.data?.error?.message || err.message);
+        const reason = err.response?.data?.error?.message || err.message;
+        console.error(`[certificates] WhatsApp template for request ${requestId} failed:`, reason);
+        // The family would otherwise never hear the certificate is ready.
+        const { escalateParentDeliveryFailure } = await import('./opsAlerts.js');
+        await escalateParentDeliveryFailure({ schoolId, parentId: student.parent_id, studentId: request.student_id, what: `${data.title} ready`, reason, errorCode: err.response?.data?.error?.code });
       }
       // Best-effort bonus: also hand over the actual file, if there's an
       // open free-form conversation window with this parent (same

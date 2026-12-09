@@ -1,5 +1,6 @@
 import pool from '../config/db.js';
-import { sendTextMessage, sendMediaMessage } from './whatsappService.js';
+import { sendMediaMessage } from './whatsappService.js';
+import { sendNoticeMessage } from './staffAlerts.js';
 
 // Sends a class note to every OPTED_IN parent with a PENDING delivery row for
 // it. Previously queued (classNoteQueue.add) for workers/classNoteWorker.js
@@ -25,6 +26,7 @@ export async function sendClassNoteNow(noteId) {
   );
 
   const formattedMessage = `*${note.title}*\n\n${note.body_text || ''}`;
+  const schoolName = (await pool.query('SELECT name FROM schools WHERE id = $1', [note.school_id])).rows[0]?.name;
 
   // Sent in parallel rather than one at a time so a class of 40 parents
   // doesn't serialize into one slow request.
@@ -36,10 +38,12 @@ export async function sendClassNoteNow(noteId) {
       }
 
       try {
+        // The notice (template) always goes; the file itself only reaches a
+        // parent with an open 24-hour window, so its link is in the notice too.
+        const text = `${note.title}: ${note.body_text || ''}${note.attachment_url ? ` Attachment: ${note.attachment_url}` : ''}`;
+        await sendNoticeMessage(note.school_id, row.phone, { from: schoolName, text });
         if (note.attachment_url) {
-          await sendMediaMessage(note.school_id, row.phone, note.attachment_url, formattedMessage);
-        } else {
-          await sendTextMessage(note.school_id, row.phone, formattedMessage);
+          await sendMediaMessage(note.school_id, row.phone, note.attachment_url, formattedMessage).catch(() => {});
         }
         await pool.query(`UPDATE class_note_deliveries SET status = 'SENT', sent_at = CURRENT_TIMESTAMP WHERE id = $1`, [row.delivery_id]);
         return { parentId: row.parent_id, status: 'SENT' };

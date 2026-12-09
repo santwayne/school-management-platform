@@ -211,6 +211,48 @@ const old = (await q(`INSERT INTO ops_exceptions (school_id, source, severity, t
 await expireStaleItems({ force: true });
 ok((await q(`SELECT status FROM ops_exceptions WHERE id = $1`, [old])).rows[0].status === 'resolved', 'W-07: a 57-day-old item closes itself');
 
+
+// ---------- Sweep (Dec 10): attendance, notices ----------
+async function callRoute(router, method, path, user, body) {
+  const layer = router.stack.find((l) => l.route?.path === path && l.route.methods[method]);
+  const handler = layer.route.stack.at(-1).handle;
+  let code = 200; let json = null;
+  const res = { status(c) { code = c; return this; }, json(j) { json = j; return this; }, sendStatus(c) { code = c; return this; } };
+  await handler({ user, body, params: {}, query: {} }, res);
+  return { code, json };
+}
+const { default: attendanceRouter } = await import('../routes/attendance.js');
+const teacherUser = { school_id: sch, teacher_id: ct, role: 'teacher' };
+n = sent.length;
+await callRoute(attendanceRouter, 'post', '/mark', teacherUser, { records: [{ student_id: aarav, status: 'absent' }] });
+const firstAlerts = sent.slice(n).filter((m) => m.template?.name === 'student_absence_alert').length;
+await callRoute(attendanceRouter, 'post', '/mark', teacherUser, { records: [{ student_id: aarav, status: 'absent' }] });
+const allAlerts = sent.slice(n).filter((m) => m.template?.name === 'student_absence_alert').length;
+ok(firstAlerts === 1 && allAlerts === 1, `sweep: saving the register twice sends ONE absence alert (got ${allAlerts})`);
+const log = (await q(`SELECT nl.id, nl.attendance_id FROM notification_log nl JOIN attendance a ON a.id = nl.attendance_id WHERE a.student_id = $1 ORDER BY nl.id DESC LIMIT 1`, [aarav])).rows[0];
+await callRoute(attendanceRouter, 'post', '/mark', teacherUser, { records: [{ student_id: aarav, status: 'present' }] });
+const { handleEscalation } = await import('../workers/attendanceWorker.js');
+const esc = await handleEscalation({ attendanceId: log.attendance_id, parentId: parent.id, parentPhone: parent.phone, studentName: 'Aarav', notificationLogId: log.id });
+ok(esc?.skipped === 'no longer absent', `sweep: corrected to present → no voice call (${JSON.stringify(esc)})`);
+
+const { default: commsRouter } = await import('../routes/communications.js');
+n = sent.length;
+await callRoute(commsRouter, 'post', '/send', { school_id: sch, teacher_id: principal, role: 'principal' }, { audience: 'all_parents', message: 'Kal school band rahega' });
+ok(sent.slice(n).some((m) => m.template?.name === 'school_notice'), 'sweep: broadcasts go as the school_notice template');
+failTemplates = new Set(['school_notice']);
+n = sent.length;
+await callRoute(commsRouter, 'post', '/send', { school_id: sch, teacher_id: principal, role: 'principal' }, { audience: 'all_parents', message: 'Fallback test' });
+failTemplates = new Set();
+ok(sent.slice(n).some((m) => m.type === 'text' && /Fallback test/.test(m.text.body)), 'sweep: template not approved yet → plain text fallback');
+
+// sync failure in notificationService → inbox item naming the parent
+failTemplates = new Set(['homework_assigned_alert']);
+const { send: notify } = await import('../services/notificationService.js');
+await q(`DELETE FROM ops_exceptions WHERE school_id = $1 AND source = 'parent_delivery'`, [sch]);
+await notify({ schoolId: sch, triggerEvent: 'homework_assigned', recipients: [{ type: 'parent', studentId: aarav }], variables: { title: 'Ch 4', subject: 'Maths', due_date: '12 Dec' } });
+failTemplates = new Set();
+ok((await q(`SELECT 1 FROM ops_exceptions WHERE school_id = $1 AND source = 'parent_delivery'`, [sch])).rowCount === 1, 'sweep: a refused send (not only a late "failed") becomes an inbox item');
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 await pool.end();
 connection.disconnect();

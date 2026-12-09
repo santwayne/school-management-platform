@@ -4,6 +4,7 @@
 // downgrades. Billing is manual: money is collected outside Waynur (bank,
 // UPI, cheque, a Razorpay link) and recorded here.
 import pool from '../config/db.js';
+import { istToday } from '../utils/aiAutomation.js';
 import { raiseException, audit } from './opsService.js';
 import {
   NEW_PLANS, DAY_MS, yearlyPricePaise, gstPaise, prorateUpgradePaise,
@@ -20,7 +21,7 @@ export class PlanError extends Error {
 const METHODS = ['bank', 'upi', 'cheque', 'cash', 'razorpay_link', 'comp'];
 const MAX_DEMO_DAYS = 90;
 const rupees = (paise) => (paise == null ? null : Number(paise) / 100);
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => istToday();
 
 // ---------- Catalog ----------
 

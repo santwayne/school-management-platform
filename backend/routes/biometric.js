@@ -1,4 +1,5 @@
 import express from 'express';
+import { istToday } from '../utils/aiAutomation.js';
 import crypto from 'crypto';
 import pool from '../config/db.js';
 import { requireAuth, requirePrincipal } from '../middleware/auth.js';
@@ -206,7 +207,7 @@ router.post('/devices/:id/map-teacher', requireAuth, requirePrincipal, async (re
 // GET /api/biometric/attendance/today — today's derived attendance for all teachers
 router.get('/attendance/today', requireAuth, requirePrincipal, async (req, res) => {
   const schoolId = req.user.school_id;
-  const today = new Date().toISOString().split('T')[0];
+  const today = istToday();
   try {
     const { rows } = await pool.query(
       `SELECT t.id AS teacher_id, t.name AS teacher_name, ad.id AS attendance_id,
@@ -228,7 +229,7 @@ router.get('/attendance/today', requireAuth, requirePrincipal, async (req, res) 
 router.patch('/attendance/by-teacher/:teacherId', requireAuth, requirePrincipal, async (req, res) => {
   const { teacherId } = req.params;
   const { status } = req.body;
-  const today = new Date().toISOString().split('T')[0];
+  const today = istToday();
 
   if (!['present', 'absent', 'half_day', 'manual_override'].includes(status)) {
     return res.status(400).json({ error: 'Invalid status' });

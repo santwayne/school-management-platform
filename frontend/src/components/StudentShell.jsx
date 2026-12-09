@@ -174,12 +174,12 @@ export default function StudentShell({ children }) {
             <StudentNotificationBell />
             <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-amber-warm/20 border border-joy-gold/50">
               <Flame className="w-4 h-4 text-terracotta" />
-              <span className="text-sm font-semibold text-ink">{rewards ? rewards.streak : '—'}</span>
+              <span className="text-sm font-semibold text-ink">{rewards?.streak ?? '—'}</span>
               <span className="hidden sm:inline text-xs text-ink-soft">day streak</span>
             </div>
             <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-joy-gold/25 border border-joy-gold/60">
               <Zap className="w-4 h-4 text-terracotta-deep" />
-              <span className="text-sm font-semibold">{rewards ? rewards.xp.toLocaleString('en-IN') : '—'}</span>
+              <span className="text-sm font-semibold">{rewards?.xp != null ? Number(rewards.xp).toLocaleString('en-IN') : '—'}</span>
               <span className="hidden sm:inline text-xs text-ink-soft">XP</span>
             </div>
             <div className="flex items-center gap-2 pl-2 sm:pl-3 border-l border-cream-deep">
