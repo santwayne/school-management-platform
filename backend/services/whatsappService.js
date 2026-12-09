@@ -127,7 +127,21 @@ export function cleanTemplateParam(value) {
 // Sends a pre-approved Meta template message (required for the first
 // outbound message in a conversation window, e.g. the absence alert).
 // The template must be approved on THIS school's WhatsApp Business Account.
-export async function sendTemplateMessage(schoolId, toPhone, templateName, languageCode, params = []) {
+//
+// options.buttons: payloads for the template's quick-reply buttons, in
+// button order (e.g. ['APPROVE:123', 'SNOOZE:123', 'DONE:123']). The tap
+// comes back to the webhook as a message of type "button" carrying that
+// payload. Only pass buttons for a template that was created with them.
+export function buildTemplateComponents(params = [], { buttons = [] } = {}) {
+  const components = [];
+  if (params.length) components.push({ type: 'body', parameters: params.map((text) => ({ type: 'text', text: cleanTemplateParam(text) })) });
+  buttons.forEach((payload, index) => {
+    if (payload) components.push({ type: 'button', sub_type: 'quick_reply', index: String(index), parameters: [{ type: 'payload', payload: String(payload).slice(0, 128) }] });
+  });
+  return components;
+}
+
+export async function sendTemplateMessage(schoolId, toPhone, templateName, languageCode, params = [], options = {}) {
   const payload = {
     messaging_product: 'whatsapp',
     to: toPhone,
@@ -135,9 +149,7 @@ export async function sendTemplateMessage(schoolId, toPhone, templateName, langu
     template: {
       name: templateName,
       language: { code: languageCode },
-      components: params.length
-        ? [{ type: 'body', parameters: params.map((text) => ({ type: 'text', text: cleanTemplateParam(text) })) }]
-        : [],
+      components: buildTemplateComponents(params, options),
     },
   };
 

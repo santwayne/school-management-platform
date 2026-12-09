@@ -3112,3 +3112,66 @@ ALTER TABLE generated_tests ALTER COLUMN chapter_id TYPE VARCHAR(255);
 ALTER TABLE generated_tests ADD COLUMN IF NOT EXISTS status VARCHAR(20) NOT NULL DEFAULT 'ready';
 ALTER TABLE generated_tests ADD COLUMN IF NOT EXISTS error TEXT;
 ALTER TABLE generated_tests ADD COLUMN IF NOT EXISTS requested_questions INT;
+
+-- ============================================================
+-- WhatsApp fixes (Dec 2026): parent assistant + operator notifications
+-- ============================================================
+
+-- Every WhatsApp message to / from a staff number (class teacher, principal,
+-- operator): daily report, today's plan, inbox alerts, parent-message alerts
+-- and the replies. Meta's status webhook updates status, so "did it arrive?"
+-- is answered per message (W-10), and the delivery watchdog checks
+-- "delivered", not "job ran" (W-01 / W-06).
+CREATE TABLE IF NOT EXISTS staff_whatsapp_messages (
+    id BIGSERIAL PRIMARY KEY,
+    school_id INT NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+    direction VARCHAR(4) NOT NULL DEFAULT 'out',      -- 'out' | 'in'
+    phone VARCHAR(20) NOT NULL,                       -- E.164
+    recipient_role VARCHAR(20),                       -- class_teacher | principal | operator | staff
+    recipient_teacher_id INT REFERENCES teachers(id) ON DELETE SET NULL,
+    kind VARCHAR(40) NOT NULL,                        -- daily_report | daily_plan | ops_alert | ops_digest | parent_alert | reply | inbound
+    template VARCHAR(80),
+    body TEXT,
+    wa_message_id VARCHAR(255),
+    status VARCHAR(12) NOT NULL DEFAULT 'sent',       -- sent | delivered | read | failed | received
+    error TEXT,
+    audit_id BIGINT,
+    ref_type VARCHAR(30),
+    ref_id INT,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_staff_wa_msg_wamid ON staff_whatsapp_messages(wa_message_id) WHERE wa_message_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_staff_wa_msg_school_kind ON staff_whatsapp_messages(school_id, kind, created_at DESC);
+
+-- What the last WhatsApp list to a staff number contained, so "approve 2"
+-- means item 2 of the list they are looking at; plus a pending
+-- confirmation ("Approve Nov payroll ₹27,200? Reply YES") (W-02 / W-09).
+CREATE TABLE IF NOT EXISTS ops_whatsapp_menus (
+    school_id INT NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+    phone VARCHAR(20) NOT NULL,
+    items JSONB NOT NULL DEFAULT '[]'::jsonb,         -- [{ type: 'exception'|'plan_item'|'action', id, title }]
+    pending JSONB,                                    -- { op, item, summary } waiting for YES
+    pending_expires_at TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (school_id, phone)
+);
+
+-- Instant push for high / critical inbox items (W-03 / W-04).
+ALTER TABLE ops_exceptions ADD COLUMN IF NOT EXISTS whatsapp_pushed_at TIMESTAMP;
+ALTER TABLE school_settings ADD COLUMN IF NOT EXISTS ops_alerts_enabled BOOLEAN NOT NULL DEFAULT TRUE;
+-- Open inbox items not seen again for this many days close themselves (W-07).
+ALTER TABLE school_settings ADD COLUMN IF NOT EXISTS ops_item_expiry_days INT NOT NULL DEFAULT 21;
+
+INSERT INTO automation_registry (automation_key, display_name, category, expected_interval_minutes, critical, queue_name, job_name, record_every_minutes) VALUES
+  ('ops_alert_push',      'Instant WhatsApp alerts to the operator',  'ops', NULL, true,  NULL, NULL, 60),
+  ('ops_midday_digest',   'Operator 1 PM / 6 PM WhatsApp round-up',    'ops', 2160,  false, 'OpsDigestQueue', 'mediumDigest', NULL),
+  ('attendance_not_marked', 'Attendance-not-marked check (10 AM)',     'attendance', NULL, false, NULL, NULL, NULL),
+  ('staff_parent_alert',  'Parent messages forwarded to staff WhatsApp', 'communication', NULL, false, NULL, NULL, 60),
+  ('voice_note_stt',      'Parent voice notes (speech to text)',       'communication', NULL, false, NULL, NULL, 60)
+ON CONFLICT (automation_key) DO NOTHING;
+
+-- W-07: "Approve payroll for <month>: 0 staff, ₹0" items left from before the
+-- empty-payroll fix have nothing to approve. Close them once.
+UPDATE ops_exceptions SET status = 'resolved', resolved_at = NOW(), resolution_note = 'Closed automatically: empty payroll (0 staff, ₹0), nothing to approve'
+ WHERE status IN ('open', 'snoozed') AND source = 'payslip' AND title ~ ': 0 staff, ₹0$';

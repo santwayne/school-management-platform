@@ -160,6 +160,8 @@ export default function OpsOverview() {
                 data.automation_summary.idle ? `${data.automation_summary.idle} waiting` : null,
                 data.automation_summary.amber ? `${data.automation_summary.amber} to check` : null,
                 data.automation_summary.red ? `${data.automation_summary.red} failing` : null,
+                data.automation_summary.quiet ? `${data.automation_summary.quiet} with no activity` : null,
+                data.automation_summary.off ? `${data.automation_summary.off} off` : null,
               ]
                 .filter(Boolean)
                 .join(', ')}
@@ -176,7 +178,7 @@ export default function OpsOverview() {
                         <Light light={a.light} />
                         <span className="flex-1 text-ink">{a.display_name}</span>
                         <span className={`text-xs ${a.light === 'red' ? 'text-destructive' : 'text-ink-soft'}`}>
-                          {a.stale ? 'Not running on schedule' : a.last_run_at ? `ran ${timeAgo(a.last_run_at)}` : a.expected_interval_minutes ? 'waiting for first run' : 'runs when triggered'}
+                          {a.status_note || (a.stale ? 'Not running on schedule' : a.last_run_at ? `ran ${timeAgo(a.last_run_at)}` : a.expected_interval_minutes ? 'waiting for first run' : 'runs when triggered')}
                         </span>
                       </Link>
                     </li>

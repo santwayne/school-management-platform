@@ -250,11 +250,14 @@ export function pickPlanItems(candidates, n = 3) {
   return out;
 }
 
+// Items are numbered 1..n and "APPROVE 2" means item 2 of this message
+// (services/opsMenus.js remembers the list per number). Showing the action's
+// database id here ("reply APPROVE 57") made people copy the wrong number.
 export function planWhatsAppLine(items) {
+  const approvable = items.some((it) => it.action_id || it.kind === 'payroll');
   return toTemplateParam(
-    items
-      .map((it, i) => `${i + 1}) ${it.title}${it.action_id ? ` (reply APPROVE ${it.action_id})` : ''}`)
-      .join(' | '),
+    items.map((it, i) => `${i + 1}) ${it.title}`).join(' | ') +
+      (approvable ? '. Reply APPROVE with the number (e.g. APPROVE 1), DONE 1, or LIST for everything' : '. Reply LIST for all open items'),
     900
   );
 }

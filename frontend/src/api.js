@@ -104,7 +104,10 @@ export async function apiRequest(path, { method = 'GET', body, fresh = false } =
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     if (res.status === 401) handleUnauthorized(path);
-    throw new Error(data.error || `Request failed (${res.status})`);
+    const err = new Error(data.error || `Request failed (${res.status})`);
+    err.status = res.status;
+    err.data = data;
+    throw err;
   }
   return data;
 }

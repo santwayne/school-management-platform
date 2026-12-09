@@ -56,11 +56,23 @@ export default function OpsSettings() {
           </label>
         </div>
         <label className="block text-sm max-w-xs">
-          <span className="text-ink-soft">Language</span>
+          <span className="text-ink-soft">Language of the report text</span>
           <select value={form.digest_language} onChange={set('digest_language')} className="mt-1 w-full px-3 py-2 rounded-lg border border-cream-deep">
             <option value="hinglish">Hinglish</option>
             <option value="en">English</option>
           </select>
+          <span className="block text-xs text-ink-soft mt-1">The WhatsApp template around it stays in English (Meta approved it in English).</span>
+        </label>
+        <label className="flex items-start gap-2 text-sm text-ink">
+          <input type="checkbox" checked={form.ops_alerts_enabled} onChange={set('ops_alerts_enabled')} className="w-4 h-4 mt-0.5 accent-terracotta" />
+          <span>
+            Instant WhatsApp alerts
+            <span className="block text-xs text-ink-soft">High and urgent inbox items go to the operator's number the moment they happen (urgent ones to the principal too), with Approve / Snooze / Done buttons. Medium items come in a 1 PM and 6 PM round-up. Between 9 PM and 7 AM only urgent items are sent. Reply LIST any time for all open items.</span>
+          </span>
+        </label>
+        <label className="block text-sm max-w-xs">
+          <span className="text-ink-soft">Close inbox items not seen again for (days)</span>
+          <input type="number" min="3" max="365" value={form.ops_item_expiry_days} onChange={set('ops_item_expiry_days')} className="mt-1 w-full px-3 py-2 rounded-lg border border-cream-deep" />
         </label>
         <div className="flex items-center gap-3">
           <button disabled={saving} className="px-4 py-2 rounded-lg bg-terracotta text-white text-sm font-medium hover:bg-terracotta-deep disabled:opacity-50">
@@ -70,16 +82,82 @@ export default function OpsSettings() {
         </div>
       </form>
 
+      <DeliveryStatus />
+
       <AiAutomationSwitches />
 
       {preview && (
         <section className="space-y-2">
           <h2 className="font-display text-lg text-ink">Tomorrow's report would say</h2>
           <blockquote className="bg-white rounded-2xl border border-cream-deep/70 px-5 py-4 text-sm text-ink">{preview.line}</blockquote>
-          <p className="text-xs text-ink-soft">The sent version may be worded a little differently by the AI, but uses exactly these numbers.</p>
+          <p className="text-xs text-ink-soft">Same order and wording every day; only the numbers change.</p>
         </section>
       )}
     </div>
+  );
+}
+
+const KIND_LABEL = { daily_report: '8 AM report', daily_plan: "7:30 AM plan", ops_alert: 'Last instant alert' };
+const STATUS_TEXT = { sent: 'sent', delivered: 'delivered', read: 'read', failed: 'FAILED' };
+const when = (d) => new Date(d).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+
+// "Did today's WhatsApp go out, and if not, why?" plus a Send now button
+// that asks before sending a second time.
+function DeliveryStatus() {
+  const [st, setSt] = useState(null);
+  const [msg, setMsg] = useState('');
+  const [busy, setBusy] = useState(false);
+  const load = () => apiRequest('/api/ops/digest/status').then(setSt).catch((e) => setMsg(e.message));
+  useEffect(() => {
+    load();
+  }, []);
+  const send = async (force = false) => {
+    setBusy(true);
+    setMsg('');
+    try {
+      const r = await apiRequest('/api/ops/digest/send', { method: 'POST', body: { force } });
+      setMsg(r.sent ? `Sent to ${r.sent} number${r.sent === 1 ? '' : 's'}.` : `Not sent: ${r.reason || 'see Activity log → Messages sent'}`);
+    } catch (err) {
+      if (err.status === 409 && err.data?.needs_confirm) {
+        setBusy(false);
+        if (window.confirm(err.message)) return send(true);
+        return;
+      }
+      setMsg(err.message);
+    } finally {
+      setBusy(false);
+      load();
+    }
+  };
+  if (!st) return msg ? <ErrorBanner message={msg} /> : null;
+  const problems = [st.report_problem, st.plan_problem].filter(Boolean);
+  return (
+    <section className="bg-white rounded-2xl border border-cream-deep/70 p-5 space-y-3 text-sm">
+      <div className="flex items-center gap-3">
+        <h2 className="font-display text-lg text-ink flex-1">WhatsApp delivery</h2>
+        <button disabled={busy} onClick={() => send(false)} className="px-3 py-1.5 rounded-lg border border-cream-deep text-ink hover:bg-cream disabled:opacity-50">
+          {busy ? 'Sending…' : 'Send report now'}
+        </button>
+      </div>
+      {problems.map((p) => (
+        <p key={p} className="text-destructive">⚠ {p}</p>
+      ))}
+      <ul className="space-y-1">
+        {Object.entries(KIND_LABEL).map(([k, label]) => {
+          const last = st.last?.[k];
+          return (
+            <li key={k} className="flex gap-2">
+              <span className="w-36 text-ink-soft">{label}</span>
+              <span className={last?.status === 'failed' ? 'text-destructive' : 'text-ink'}>
+                {last ? `${STATUS_TEXT[last.status] || last.status}, ${when(last.created_at)}${last.status === 'failed' && last.error ? `: ${last.error}` : ''}` : 'nothing sent yet'}
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+      {msg && <p className="text-ink-soft">{msg}</p>}
+      <p className="text-xs text-ink-soft">If the 8 AM report has not gone out by 8:15, Waynur retries once and then raises a High item and emails the principal.</p>
+    </section>
   );
 }
 

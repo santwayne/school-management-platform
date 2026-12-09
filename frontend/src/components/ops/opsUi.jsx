@@ -38,6 +38,10 @@ const LIGHT = {
   amber: { dot: 'bg-amber-warm', label: 'Check' },
   red: { dot: 'bg-destructive', label: 'Failing' },
   idle: { dot: 'bg-cream-deep ring-1 ring-ink-soft/30', label: 'Waiting' },
+  // Not set up / not on this school's plan — neither working nor failing.
+  off: { dot: 'bg-white ring-1 ring-ink-soft/40', label: 'Off' },
+  // Event-driven and silent for a long time: worth a look.
+  quiet: { dot: 'bg-amber-warm/50 ring-1 ring-amber-warm', label: 'No activity' },
 };
 export function Light({ light, showLabel = false }) {
   const l = LIGHT[light] || LIGHT.amber;

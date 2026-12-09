@@ -6,7 +6,11 @@ import { consentKeyword } from '../utils/consent.js';
 import { audit } from '../services/opsService.js';
 import { requireAuth, requireOperator } from '../middleware/auth.js';
 import { handleEnquiryMessage, parentMessageIsForAdmissions } from '../services/admissionAgent.js';
-import { handleParentMessage } from '../services/parentAssistant.js';
+import { handleParentMessage, replyVoiceUnclear } from '../services/parentAssistant.js';
+import { transcribeVoiceNote, transcriptUsable, sttConfigured } from '../services/speechToText.js';
+import { recordStaffDeliveryStatus } from '../services/staffAlerts.js';
+import { escalateParentDeliveryFailure } from '../services/opsAlerts.js';
+import { raiseException, recordRun } from '../services/opsService.js';
 import crypto from 'crypto';
 import axios from 'axios';
 import { webhookLimiter } from '../middleware/rateLimit.js';
@@ -32,7 +36,7 @@ async function recordDeliveryStatus(s) {
      SET whatsapp_status = $1, error_message = COALESCE($2, error_message)
      WHERE whatsapp_message_id = $3
        AND whatsapp_status IN ('sent', 'delivered') AND whatsapp_status <> $1
-     RETURNING id, school_id, trigger_event, recipient_type, recipient_id`,
+     RETURNING id, school_id, trigger_event, recipient_type, recipient_id, student_id`,
     [outcome, reason, s.id]
   );
 
@@ -44,16 +48,22 @@ async function recordDeliveryStatus(s) {
       `UPDATE notification_log nl SET status = 'FAILED', delivery_error = $1
        FROM attendance a
        WHERE nl.wa_message_id = $2 AND nl.status = 'SENT' AND a.id = nl.attendance_id
-       RETURNING nl.id, a.school_id, a.student_id`,
+       RETURNING nl.id, nl.parent_id, a.school_id, a.student_id`,
       [reason, s.id]
     );
     for (const row of n.rows) {
       await audit({ schoolId: row.school_id, action: 'whatsapp.delivery_failed', entityType: 'notification', entityId: row.id,
         detail: { trigger_event: row.trigger_event, recipient_type: row.recipient_type, recipient_id: row.recipient_id, error: `${row.trigger_event}: ${reason}` } });
+      // W-05: a parent who never got the message is an inbox item (and an
+      // instant WhatsApp to the operator), not just a log line.
+      if (row.recipient_type === 'parent') {
+        await escalateParentDeliveryFailure({ schoolId: row.school_id, parentId: row.recipient_id, studentId: row.student_id, what: row.trigger_event, reason, errorCode: s.errors?.[0]?.code });
+      }
     }
     for (const row of absence.rows) {
       await audit({ schoolId: row.school_id, action: 'whatsapp.absence_alert_failed', entityType: 'student', entityId: row.student_id,
         detail: { error: reason, reported: 'after sending' } });
+      await escalateParentDeliveryFailure({ schoolId: row.school_id, parentId: row.parent_id, studentId: row.student_id, what: 'absence alert', reason, errorCode: s.errors?.[0]?.code });
     }
   }
 }
@@ -146,6 +156,47 @@ router.get('/webhook', (req, res) => {
 // doubt-solving (text / image OCR), and — new — cash slip photos from a
 // registered fee collector, gated by the same OPTED_IN-style checks used
 // everywhere else in the platform.
+// Downloads and transcribes a voice note. Returns { text, lang } to continue
+// as a typed message, or { done: true } when the sender has been told to
+// type instead (or the message is not ours to answer).
+async function handleVoiceNote({ schoolId, message, fromCandidates, fromPhone }) {
+  const startedAt = new Date();
+  const parentRes = await pool.query(
+    'SELECT id, school_id, name, phone, preferred_language, opt_in_status FROM parents WHERE phone = ANY($1::text[]) AND school_id = $2',
+    [fromCandidates, schoolId]
+  );
+  const parent = parentRes.rows[0] || null;
+
+  let result = { text: '', error: 'SARVAM_API_KEY is not set' };
+  if (sttConfigured()) {
+    const media = await downloadMedia(schoolId, message.audio.id).catch((err) => ({ error: err.message }));
+    result = media?.buffer ? await transcribeVoiceNote(media.buffer, media.mimeType || message.audio.mime_type) : { text: '', error: `download failed: ${media?.error || 'no data'}` };
+  } else {
+    await raiseException({
+      schoolId,
+      source: 'integration',
+      severity: 'medium',
+      title: 'Parent voice notes cannot be understood yet',
+      body: 'A parent sent a voice note, but speech-to-text is not set up, so they were asked to type instead. Ask the Waynur team to add SARVAM_API_KEY to the server.',
+      dedupeKey: 'stt_not_configured',
+    });
+  }
+
+  if (result.text && transcriptUsable(result.text)) {
+    await recordRun({ key: 'voice_note_stt', schoolId, status: 'success', startedAt, itemsTotal: 1, itemsSucceeded: 1 });
+    return { text: result.text, lang: result.lang };
+  }
+  await recordRun({ key: 'voice_note_stt', schoolId, status: result.error ? 'failed' : 'success', startedAt, itemsTotal: 1, itemsFailed: result.error ? 1 : 0, errorSummary: result.error || null });
+
+  if (parent && parent.opt_in_status === 'OPTED_IN') {
+    await replyVoiceUnclear({ parent, waMessageId: message.id, reason: result.error || 'empty transcript' }).catch((err) => console.error('[WhatsApp] voice reply failed:', err.message));
+  } else if (!parent) {
+    // Prospective parent / staff: they wrote first, so a short reply is allowed.
+    await sendTextMessage(schoolId, fromPhone, 'Voice note samajh nahi aaya, please likh ke bhejein. / Please type your message. 🙏').catch(() => {});
+  }
+  return { done: true };
+}
+
 router.post('/webhook', webhookLimiter, async (req, res) => {
   if (!isValidMetaSignature(req)) {
     console.warn('[WhatsApp webhook] Rejected POST with missing/invalid X-Hub-Signature-256.');
@@ -155,7 +206,7 @@ router.post('/webhook', webhookLimiter, async (req, res) => {
   try {
     const entry = req.body.entry?.[0];
     const change = entry?.changes?.[0]?.value;
-    const message = change?.messages?.[0];
+    let message = change?.messages?.[0];
 
     // Meta's async delivery-status callbacks (sent/delivered/read/failed)
     // arrive here as `statuses`, never as `messages` — this codebase had no
@@ -167,6 +218,8 @@ router.post('/webhook', webhookLimiter, async (req, res) => {
     const statuses = change?.statuses;
     if (statuses && statuses.length > 0) {
       for (const s of statuses) {
+        // Operator / principal / teacher messages (daily report, plan, alerts).
+        await recordStaffDeliveryStatus(s).catch((err) => console.error('Staff WhatsApp status not recorded:', err.message));
         const newStatus = s.status === 'delivered' ? 'DELIVERED'
           : s.status === 'read' ? 'READ'
           : s.status === 'failed' ? 'FAILED'
@@ -235,6 +288,16 @@ router.post('/webhook', webhookLimiter, async (req, res) => {
     if (!inboundSchoolId) {
       console.warn(`[WhatsApp webhook] Message for phone_number_id ${inboundPhoneNumberId} — not connected to any school, ignored.`);
       return res.sendStatus(200);
+    }
+
+    // Bug 1: voice notes. Turn speech into text and carry on exactly as if
+    // it had been typed, so the parent assistant, the admission assistant
+    // and the doubt bot all work for voice too.
+    let voice = null;
+    if (message.type === 'audio' && message.audio?.id) {
+      voice = await handleVoiceNote({ schoolId: inboundSchoolId, message, fromCandidates, fromPhone });
+      if (voice.done) return res.sendStatus(200);
+      message = { ...message, type: 'text', text: { body: voice.text } };
     }
 
     // A registered teacher's "HOMEWORK ..." / "LESSON PLAN ..." / "SHARE ..."
@@ -402,6 +465,7 @@ router.post('/webhook', webhookLimiter, async (req, res) => {
       [parent.id]
     );
 
+    let doubtLang = null;
     // Phase 3: typed messages go through the parent assistant first (fees,
     // homework list, attendance, bus, leave, certificates, safety, ...).
     // Anything it doesn't recognise falls through to the doubt pipeline
@@ -413,8 +477,11 @@ router.post('/webhook', webhookLimiter, async (req, res) => {
         text: message.text.body,
         waMessageId: message.id,
         repliedToAbsence: repliedRes.rowCount > 0,
+        voice: Boolean(voice),
+        langHint: voice?.lang || null,
       });
       if (outcome.handled) return res.sendStatus(200);
+      doubtLang = outcome.lang || null;
     }
 
     // Core plan: no AI doubt-solving. The doubt is still saved so the class
@@ -443,7 +510,7 @@ router.post('/webhook', webhookLimiter, async (req, res) => {
     }
 
     const aiResponseHint = doubtAi
-      ? await generateAIHint(userMessageText)
+      ? await generateAIHint(userMessageText, { lang: doubtLang })
       : 'Thank you — your question has been shared with the class teacher, who will help with it.';
 
     // Which chapter is this doubt about, and which child asked? See

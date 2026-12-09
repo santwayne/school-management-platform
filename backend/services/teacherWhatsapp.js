@@ -5,6 +5,8 @@ import { shareLessonPlan } from './lessonPlanService.js';
 import { storeTeachingMedia, MediaError, TEACHING_MEDIA_TYPES } from './teachingMedia.js';
 import { parseTeacherCommand, matchClassSubject } from '../utils/teacherCommand.js';
 import { AssistantError, chat, decideAction } from './assistantService.js';
+import { handleOpsReply } from './opsAlerts.js';
+import { logStaffInbound } from './staffAlerts.js';
 
 const HELP =
   'To create homework or a lesson plan, send:\n' +
@@ -21,27 +23,26 @@ const HELP =
 export async function handleTeacherMessage({ schoolId, fromCandidates, fromPhone, message }) {
   const t = await pool.query(
     `SELECT id, name, role FROM teachers
-      WHERE school_id = $1 AND whatsapp_number = ANY($2::text[]) AND role IN ('teacher', 'principal', 'operator') LIMIT 1`,
+      WHERE school_id = $1 AND whatsapp_number = ANY($2::text[]) AND role IN ('teacher', 'principal', 'operator')
+      ORDER BY CASE role WHEN 'principal' THEN 0 WHEN 'operator' THEN 1 ELSE 2 END LIMIT 1`,
     [schoolId, fromCandidates]
   );
-  if (!t.rowCount) return handleDigestApproval({ schoolId, fromCandidates, fromPhone, message });
-  const teacher = t.rows[0];
+  const teacher = t.rows[0] || null;
+
+  // W-02: the numbers in Control Center → Daily report get the daily report,
+  // the plan and every alert, so their replies are ops commands / Ask AI —
+  // checked BEFORE the fee-collector (receipt photo) flow, which used to
+  // grab "approve payroll ... | 3" and ask for a cash slip.
+  const opsRole = teacher && ['principal', 'operator'].includes(teacher.role) ? teacher.role : await digestRole(schoolId, fromCandidates);
+  if (opsRole) {
+    const handled = await handleOpsNumberMessage({ schoolId, fromCandidates, fromPhone, message, role: opsRole, teacher });
+    if (handled !== null) return handled;
+  }
+  if (!teacher) return false;
   const user = { school_id: schoolId, role: teacher.role, teacher_id: teacher.id };
 
   const text = message.type === 'text' ? message.text?.body : message[message.type]?.caption;
   const command = teacher.role === 'operator' ? null : parseTeacherCommand(text);
-
-  // Principal / operator: anything that is not a homework command is a
-  // conversation with the school's AI assistant (same one as Control Center →
-  // Ask AI). Approvals are done by replying APPROVE <n> / NO <n>.
-  if (!command && ['principal', 'operator'].includes(teacher.role)) {
-    if (message.type !== 'text' || !text?.trim()) {
-      await sendTextMessage(schoolId, fromPhone, 'Send me a text message — ask about any record, or ask me to draft something.').catch(() => {});
-      return true;
-    }
-    await handleAssistantMessage({ schoolId, fromPhone, user, text: text.trim() });
-    return true;
-  }
   // Not for us (e.g. a staff member who is also a parent) — fall through.
   if (!command) return false;
 
@@ -112,33 +113,63 @@ export async function handleTeacherMessage({ schoolId, fromCandidates, fromPhone
   return true;
 }
 
-// The morning plan goes to the numbers in Control Center → Daily report, which
-// need not be saved on a staff record. An APPROVE n / NO n reply from such a
-// number is accepted and recorded against that school's principal (operator
-// number → an operator account if one exists). Only approve/reject replies are
-// handled here; anything else falls through to the normal flow, so this does
-// not open Ask AI to the number.
 export const APPROVAL_REPLY_RE = /^\s*(approve|yes|reject|no)\s+#?(\d+)\s*$/i;
 
-async function handleDigestApproval({ schoolId, fromCandidates, fromPhone, message }) {
-  const text = message.type === 'text' ? message.text?.body : null;
-  if (!text || !APPROVAL_REPLY_RE.test(text)) return false;
+// 'principal' | 'operator' when the number is one of the school's Daily
+// report numbers (they need not be saved on a staff record).
+async function digestRole(schoolId, fromCandidates) {
   const s = await pool.query(
     `SELECT CASE WHEN principal_digest_phone = ANY($2::text[]) THEN 'principal'
                  WHEN operator_digest_phone = ANY($2::text[]) THEN 'operator' END AS role
        FROM school_settings WHERE school_id = $1`,
     [schoolId, fromCandidates]
   );
-  const role = s.rows[0]?.role;
-  if (!role) return false;
-  const acct = await pool.query(
-    `SELECT id, role FROM teachers WHERE school_id = $1 AND role IN ('principal', 'operator')
-      ORDER BY (role = $2) DESC, id LIMIT 1`,
-    [schoolId, role]
-  );
-  if (!acct.rowCount) return false;
-  const user = { school_id: schoolId, role: acct.rows[0].role, teacher_id: acct.rows[0].id };
-  await handleAssistantMessage({ schoolId, fromPhone, user, text: text.trim() });
+  return s.rows[0]?.role || null;
+}
+
+// Messages from the principal / operator (staff record or Daily report
+// number). Returns true (handled), false (let the webhook carry on, e.g. a
+// receipt photo from a number that is also a fee collector) or null (not
+// for this handler: a teacher's homework command).
+async function handleOpsNumberMessage({ schoolId, fromCandidates, fromPhone, message, role, teacher }) {
+  // Acts as the matching account: the staff record that sent it, else the
+  // school's principal (principal number) or operator account.
+  let user = teacher && ['principal', 'operator'].includes(teacher.role) ? { school_id: schoolId, role: teacher.role, teacher_id: teacher.id } : null;
+  if (!user) {
+    const acct = await pool.query(
+      `SELECT id, role FROM teachers WHERE school_id = $1 AND role IN ('principal', 'operator') ORDER BY (role = $2) DESC, id LIMIT 1`,
+      [schoolId, role]
+    );
+    if (!acct.rowCount) return null;
+    user = { school_id: schoolId, role: acct.rows[0].role, teacher_id: acct.rows[0].id };
+  }
+
+  const buttonPayload = message.type === 'button' ? message.button?.payload || message.button?.text
+    : message.type === 'interactive' ? message.interactive?.button_reply?.id || message.interactive?.list_reply?.id : null;
+  const text = message.type === 'text' ? message.text?.body?.trim() : buttonPayload ? null : message[message.type]?.caption?.trim();
+  await logStaffInbound({ schoolId, phone: fromPhone, body: text || (buttonPayload ? `[button] ${buttonPayload}` : `[${message.type}]`), waMessageId: message.id, role: user.role });
+
+  if (buttonPayload) {
+    await handleOpsReply({ schoolId, phone: fromPhone, user, role: user.role, buttonPayload });
+    return true;
+  }
+
+  if (message.type !== 'text') {
+    // A photo from a number that is also a fee collector is a receipt.
+    const collector = await pool.query('SELECT 1 FROM fee_collectors WHERE school_id = $1 AND whatsapp_number = ANY($2::text[])', [schoolId, fromCandidates]);
+    if (collector.rowCount) return false;
+    // A principal who also teaches can still send "HOMEWORK ..." with a photo.
+    if (teacher && teacher.role !== 'operator' && parseTeacherCommand(text)) return null;
+    await sendTextMessage(schoolId, fromPhone, 'Send me a text message: reply LIST for open items, APPROVE 2 / DONE 2, or ask about any record.').catch(() => {});
+    return true;
+  }
+  if (!text) return true;
+  if (teacher && teacher.role !== 'operator' && parseTeacherCommand(text)) return null;
+
+  // Ops commands first (LIST, APPROVE 2, YES, SNOOZE 2, DONE 2, OPEN 2...).
+  if (await handleOpsReply({ schoolId, phone: fromPhone, user, role: user.role, text })) return true;
+  // Everything else: the school's AI assistant, as promised on the Ask AI page.
+  await handleAssistantMessage({ schoolId, fromPhone, user, text });
   return true;
 }
 
