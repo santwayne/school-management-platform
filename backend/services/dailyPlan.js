@@ -1,8 +1,9 @@
 import pool from '../config/db.js';
 import { pickPlanItems, planWhatsAppLine, istToday, toTemplateParam } from '../utils/aiAutomation.js';
 import { askJSON } from './aiText.js';
-import { audit, RUN_NOW_ALLOWED } from './opsService.js';
-import { sendTemplateMessage } from './whatsappService.js';
+import { audit, recordRun, autoResolve, RUN_NOW_ALLOWED } from './opsService.js';
+import { sendStaffWhatsApp } from './staffAlerts.js';
+import { setMenu } from './opsMenus.js';
 import { AI_SCHOOLS_SQL } from './schoolPlans.js';
 
 // B1 — the principal's "what I would do today" plan.
@@ -34,6 +35,7 @@ export async function planCandidates(schoolId, today) {
     q(`SELECT id, severity, title, occurrences, suggested_action FROM ops_exceptions
         WHERE school_id = $1 AND source <> 'early_warning' AND severity IN ('critical','high')
           AND (status = 'open' OR (status = 'snoozed' AND snoozed_until <= NOW()))
+          AND last_seen_at > NOW() - INTERVAL '14 days'
         ORDER BY CASE severity WHEN 'critical' THEN 0 ELSE 1 END, last_seen_at DESC LIMIT 5`),
     q(`SELECT automation_key, display_name, last_error FROM automation_registry WHERE last_status = 'failed' ORDER BY last_run_at DESC LIMIT 5`, []),
     q(`SELECT f.period, COUNT(*)::int AS n, COUNT(*) FILTER (WHERE f.score >= 5)::int AS serious,
@@ -43,7 +45,7 @@ export async function planCandidates(schoolId, today) {
     q(`SELECT COUNT(*)::int AS n FROM parent_progress_notes WHERE school_id = $1 AND status = 'draft'`),
     q(`SELECT COUNT(*)::int AS n, MIN(created_at) AS oldest FROM staff_leave_requests WHERE school_id = $1 AND status = 'PENDING'`),
     q(`SELECT COUNT(*)::int AS n FROM student_leave_requests WHERE school_id = $1 AND status = 'PENDING' AND created_at < NOW() - INTERVAL '1 day'`),
-    q(`SELECT period FROM payroll_runs WHERE school_id = $1 AND status = 'draft' ORDER BY period DESC LIMIT 1`),
+    q(`SELECT period, totals FROM payroll_runs WHERE school_id = $1 AND status = 'draft' AND COALESCE((totals->>'staff')::int, 0) > 0 ORDER BY period DESC LIMIT 1`),
     q(`SELECT COUNT(*)::int AS n FROM admission_enquiries
         WHERE school_id = $1 AND stage IN ('new','qualifying','qualified') AND created_at > NOW() - INTERVAL '14 days'
           AND COALESCE(last_outbound_at, created_at) < NOW() - INTERVAL '2 days'`),
@@ -97,7 +99,8 @@ export async function planCandidates(schoolId, today) {
     c.push({ kind: 'student_leave', key: 'student_leave', priority: 45, title: `Clear ${plural(studentLeave[0].n, 'student leave request')} waiting over a day`, evidence: `${studentLeave[0].n} pending`, link: '/student-leave' });
   }
   if (payroll[0]) {
-    c.push({ kind: 'payroll', key: `payroll:${payroll[0].period}`, priority: 50, title: `Review and approve payroll for ${payroll[0].period}`, evidence: 'draft run waiting for your approval', link: '/admin/payroll' });
+    const t = payroll[0].totals || {};
+    c.push({ kind: 'payroll', key: `payroll:${payroll[0].period}`, priority: 50, title: `Review and approve payroll for ${payroll[0].period} (${t.staff} staff, ${inr(t.net)})`, evidence: 'draft run waiting for the principal\'s approval', link: '/admin/payroll' });
   }
   if (enquiries[0]?.n) {
     c.push({ kind: 'admissions', key: 'admissions', priority: 50 + Math.min(enquiries[0].n * 3, 20), title: `Call back ${plural(enquiries[0].n, 'admission enquiry')} not contacted for 2+ days`, evidence: `${enquiries[0].n} recent enquiries without a reply in 2 days`, link: '/ops/admissions' });
@@ -214,28 +217,42 @@ export async function sendPlanWhatsApp(schoolId, date, { schoolName, items } = {
   }
   if (!items) items = (await getPlan(schoolId, date))?.items || [];
   const s = await pool.query('SELECT principal_digest_phone, operator_digest_phone FROM school_settings WHERE school_id = $1', [schoolId]);
-  const phones = [...new Set([s.rows[0]?.principal_digest_phone, s.rows[0]?.operator_digest_phone].filter(Boolean))];
-  const line = items.length ? planWhatsAppLine(items) : 'Nothing urgent today - all clear';
+  const phones = [
+    ...(s.rows[0]?.principal_digest_phone ? [{ phone: s.rows[0].principal_digest_phone, role: 'principal' }] : []),
+    ...(s.rows[0]?.operator_digest_phone ? [{ phone: s.rows[0].operator_digest_phone, role: 'operator' }] : []),
+  ].filter((p, i, all) => all.findIndex((q) => String(q.phone).replace(/\D/g, '') === String(p.phone).replace(/\D/g, '')) === i);
+  const line = items.length ? planWhatsAppLine(items) : 'Nothing urgent today - all clear. Reply LIST for open items';
   const results = [];
   if (!phones.length) {
     results.push({ ok: false, error: 'No principal/operator WhatsApp number set in Control Center → Daily report.' });
   }
-  for (const phone of phones) {
-    try {
-      await sendTemplateMessage(schoolId, phone, TEMPLATE, 'en', [toTemplateParam(schoolName, 100), line]);
-      results.push({ phone: maskPhone(phone), ok: true });
-    } catch (err) {
-      const reason = err.response?.data?.error?.message || err.message;
-      console.error(`[daily plan] WhatsApp send failed for school ${schoolId}:`, reason);
-      results.push({ phone: maskPhone(phone), ok: false, error: String(reason).slice(0, 300) });
-    }
+  for (const p of phones) {
+    // "APPROVE 2" from this number now means item 2 of this plan.
+    if (items.length) await setMenu(schoolId, p.phone, items.map((i) => ({ type: 'plan_item', id: i.key, key: i.key, kind: i.kind, title: i.title, link: i.link, action_id: i.action_id || null })));
+    const out = await sendStaffWhatsApp({
+      schoolId, phone: p.phone, kind: 'daily_plan', template: TEMPLATE,
+      params: [toTemplateParam(schoolName, 100), line], recipientRole: p.role, title: `Today's plan: ${line.slice(0, 120)}`,
+      refType: 'daily_plan',
+    });
+    results.push(out.ok ? { phone: maskPhone(p.phone), ok: true } : { phone: maskPhone(p.phone), ok: false, error: String(out.error || 'not sent').slice(0, 300) });
   }
   const sent = results.filter((r) => r.ok).length;
   await pool.query(
     'UPDATE principal_daily_plans SET whatsapp_sent = $3, whatsapp_result = $4, whatsapp_sent_at = CURRENT_TIMESTAMP WHERE school_id = $1 AND plan_date = $2',
     [schoolId, date, sent, JSON.stringify(results)]
   );
+  if (sent) await autoResolve('plan_not_delivered', { schoolId, note: "Today's plan sent" });
   return { sent, results };
+}
+
+// Why a school gets no plan today — written to the Activity log instead of
+// being skipped silently (W-01).
+async function planSkipReasons() {
+  const r = await pool.query(
+    `SELECT s.id, COALESCE(ss.daily_plan_enabled, TRUE) AS enabled, (${AI_SCHOOLS_SQL}) AS has_ai
+       FROM schools s LEFT JOIN school_settings ss ON ss.school_id = s.id WHERE s.status = 'active'`
+  );
+  return r.rows.filter((x) => !x.enabled || !x.has_ai).map((x) => ({ id: x.id, reason: !x.enabled ? "Today's plan is turned off in AI settings" : 'School is not on an AI plan (or its AI demo / paid period has ended)' }));
 }
 
 export async function runDailyPlans() {
@@ -245,14 +262,23 @@ export async function runDailyPlans() {
   );
   let processed = 0;
   let failed = 0;
+  let sent = 0;
   for (const s of schools.rows) {
+    const startedAt = new Date();
     try {
-      await buildPlanForSchool(s.id);
+      const out = await buildPlanForSchool(s.id);
       processed += 1;
+      sent += out.whatsapp_sent || 0;
+      await recordRun({ key: 'principal_daily_plan', schoolId: s.id, status: out.created && !out.whatsapp_sent ? 'partial' : 'success', startedAt, itemsTotal: 1, itemsSucceeded: out.whatsapp_sent ? 1 : 0, errorSummary: out.created && !out.whatsapp_sent ? 'Plan built but not sent on WhatsApp (see the plan card for the reason)' : null });
     } catch (err) {
       failed += 1;
       console.error(`[daily plan] school ${s.id} failed:`, err.message);
+      await recordRun({ key: 'principal_daily_plan', schoolId: s.id, status: 'failed', startedAt, errorSummary: err.message });
     }
   }
-  return { processed, failed };
+  const skipped = await planSkipReasons().catch(() => []);
+  for (const k of skipped) {
+    await audit({ schoolId: k.id, action: 'ai.daily_plan_skipped', detail: { error: k.reason } });
+  }
+  return { processed, failed, sent, skipped: skipped.length };
 }

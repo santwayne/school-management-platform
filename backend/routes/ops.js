@@ -4,7 +4,11 @@ import * as queues from '../config/queue.js';
 import { requireAuth, requireOperator } from '../middleware/auth.js';
 import { audit, registerAction, runAction, hasAction, RUN_NOW_ALLOWED } from '../services/opsService.js';
 import { runHealthCheck } from '../workers/healthCheck.js';
-import { buildDigestFacts, fallbackDigestLine } from '../workers/dailyDigestWorker.js';
+import { buildDigestFacts, fallbackDigestLine, sendDigestNow, digestSkipReason } from '../services/dailyDigest.js';
+import { schoolAutomationStatus } from '../utils/automationStatus.js';
+import { sttConfigured } from '../services/speechToText.js';
+import { schoolHasAi } from '../services/schoolPlans.js';
+import { istDayStart } from '../services/opsAlerts.js';
 import { digestPhoneClash } from '../utils/digestPhone.js';
 
 const router = express.Router();
@@ -101,6 +105,26 @@ router.get('/overview', async (req, res) => {
     const bySeverity = { critical: 0, high: 0, medium: 0, low: 0 };
     for (const r of exc.rows) bySeverity[r.severity] = r.n;
 
+    // This school's own runs and set-up, so "Working" means working HERE (W-06).
+    const [schoolRuns, delivered, gps, settings, hasAi] = await Promise.all([
+      pool.query(
+        `SELECT DISTINCT ON (automation_key) automation_key, status, started_at, items_succeeded, error_summary
+           FROM automation_runs WHERE school_id = $1 ORDER BY automation_key, started_at DESC`,
+        [schoolId]
+      ),
+      pool.query(
+        `SELECT automation_key, MAX(started_at) AS at FROM automation_runs
+          WHERE school_id = $1 AND items_succeeded > 0 AND automation_key IN ('ops_daily_digest', 'principal_daily_plan') GROUP BY automation_key`,
+        [schoolId]
+      ),
+      pool.query(`SELECT COUNT(*)::int AS n FROM buses WHERE school_id = $1 AND vendor_api_base_url IS NOT NULL`, [schoolId]).catch(() => ({ rows: [{ n: 0 }] })),
+      pool.query(`SELECT attendance_method, COALESCE(digest_enabled, TRUE) AS digest_enabled, COALESCE(daily_plan_enabled, TRUE) AS plan_enabled FROM school_settings WHERE school_id = $1`, [schoolId]),
+      schoolHasAi(schoolId).catch(() => true),
+    ]);
+    const runByKey = new Map(schoolRuns.rows.map((r) => [r.automation_key, r]));
+    const deliveredByKey = new Map(delivered.rows.map((r) => [r.automation_key, r.at]));
+    const ss = settings.rows[0] || {};
+
     // Traffic light per automation: red = last run failed or stale;
     // amber = partial / never run; green = last run fine.
     const now = Date.now();
@@ -113,7 +137,17 @@ router.get('/overview', async (req, res) => {
       if (a.last_status === 'failed' || stale) light = 'red';
       else if (a.last_status === 'partial') light = 'amber';
       else if (!a.last_run_at) light = 'idle';
-      return { ...a, stale, light, can_run_now: RUN_NOW_ALLOWED.has(a.automation_key) };
+      const local = schoolAutomationStatus({ ...a, stale, light }, {
+        schoolRun: runByKey.get(a.automation_key),
+        lastDelivered: deliveredByKey.get(a.automation_key),
+        gpsBuses: gps.rows[0]?.n || 0,
+        biometric: ss.attendance_method === 'biometric',
+        sttConfigured: sttConfigured(),
+        hasAi,
+        digestEnabled: ss.digest_enabled,
+        planEnabled: ss.plan_enabled,
+      });
+      return { ...a, ...local, can_run_now: RUN_NOW_ALLOWED.has(a.automation_key) };
     });
 
     res.json({
@@ -124,6 +158,8 @@ router.get('/overview', async (req, res) => {
         amber: automations.filter((a) => a.light === 'amber').length,
         idle: automations.filter((a) => a.light === 'idle').length,
         red: automations.filter((a) => a.light === 'red').length,
+        off: automations.filter((a) => a.light === 'off').length,
+        quiet: automations.filter((a) => a.light === 'quiet').length,
       },
       integrations: integ.rows,
       today: { ...today.rows[0], fees_today: Number(today.rows[0].fees_today) },
@@ -310,11 +346,12 @@ router.get('/audit', async (req, res) => {
 router.get('/settings', async (req, res) => {
   try {
     const r = await pool.query(
-      `SELECT operator_digest_phone, principal_digest_phone, COALESCE(digest_enabled, TRUE) AS digest_enabled, COALESCE(digest_language, 'hinglish') AS digest_language
+      `SELECT operator_digest_phone, principal_digest_phone, COALESCE(digest_enabled, TRUE) AS digest_enabled, COALESCE(digest_language, 'hinglish') AS digest_language,
+              COALESCE(ops_alerts_enabled, TRUE) AS ops_alerts_enabled, COALESCE(ops_item_expiry_days, 21) AS ops_item_expiry_days
        FROM school_settings WHERE school_id = $1`,
       [req.user.school_id]
     );
-    res.json(r.rows[0] || { operator_digest_phone: null, principal_digest_phone: null, digest_enabled: true, digest_language: 'hinglish' });
+    res.json(r.rows[0] || { operator_digest_phone: null, principal_digest_phone: null, digest_enabled: true, digest_language: 'hinglish', ops_alerts_enabled: true, ops_item_expiry_days: 21 });
   } catch (err) {
     sendError(res, err);
   }
@@ -330,7 +367,9 @@ function normalizePhone(p) {
 }
 
 router.put('/settings', async (req, res) => {
-  const { operator_digest_phone, principal_digest_phone, digest_enabled, digest_language } = req.body || {};
+  const { operator_digest_phone, principal_digest_phone, digest_enabled, digest_language, ops_alerts_enabled, ops_item_expiry_days } = req.body || {};
+  const expiry = ops_item_expiry_days == null || ops_item_expiry_days === '' ? null : Number(ops_item_expiry_days);
+  if (expiry != null && (!Number.isInteger(expiry) || expiry < 3 || expiry > 365)) return res.status(400).json({ error: 'Auto-close days must be a whole number between 3 and 365' });
   const op = normalizePhone(operator_digest_phone);
   const pr = normalizePhone(principal_digest_phone);
   if (op === undefined || pr === undefined) return res.status(400).json({ error: 'Phone numbers must be valid Indian mobile numbers (10 digits, optionally with +91)' });
@@ -353,8 +392,68 @@ router.put('/settings', async (req, res) => {
          updated_at = NOW()`,
       [req.user.school_id, op, pr, typeof digest_enabled === 'boolean' ? digest_enabled : null, digest_language || null]
     );
-    await audit({ schoolId: req.user.school_id, actorType: 'user', actorId: req.user.teacher_id, action: 'ops.settings_updated' });
+    await pool.query(
+      `UPDATE school_settings SET ops_alerts_enabled = COALESCE($2, ops_alerts_enabled), ops_item_expiry_days = COALESCE($3, ops_item_expiry_days) WHERE school_id = $1`,
+      [req.user.school_id, typeof ops_alerts_enabled === 'boolean' ? ops_alerts_enabled : null, expiry]
+    );
+    // Say what changed, so "was the report switched off?" is answerable (W-01).
+    await audit({ schoolId: req.user.school_id, actorType: 'user', actorId: req.user.teacher_id, action: 'ops.settings_updated', detail: {
+      note: [typeof digest_enabled === 'boolean' ? `daily report ${digest_enabled ? 'ON' : 'OFF'}` : null, typeof ops_alerts_enabled === 'boolean' ? `instant alerts ${ops_alerts_enabled ? 'ON' : 'OFF'}` : null, digest_language ? `language ${digest_language}` : null].filter(Boolean).join(', ') || null,
+    } });
     res.json({ ok: true });
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+// "Why didn't the report come?" in one place (W-01).
+router.get('/digest/status', async (req, res) => {
+  try {
+    const schoolId = req.user.school_id;
+    const s = await pool.query(
+      `SELECT s.id, ss.operator_digest_phone, ss.principal_digest_phone, COALESCE(ss.digest_enabled, TRUE) AS enabled, COALESCE(ss.whatsapp_connected, FALSE) AS whatsapp_connected,
+              COALESCE(ss.daily_plan_enabled, TRUE) AS plan_enabled
+         FROM schools s LEFT JOIN school_settings ss ON ss.school_id = s.id WHERE s.id = $1`,
+      [schoolId]
+    );
+    const row = s.rows[0] || {};
+    const last = await pool.query(
+      `SELECT DISTINCT ON (kind) kind, status, error, created_at FROM staff_whatsapp_messages
+        WHERE school_id = $1 AND direction = 'out' AND kind IN ('daily_report', 'daily_plan', 'ops_alert') ORDER BY kind, created_at DESC`,
+      [schoolId]
+    );
+    const today = await pool.query(
+      `SELECT kind, COUNT(*) FILTER (WHERE status <> 'failed')::int AS ok, COUNT(*) FILTER (WHERE status = 'failed')::int AS failed
+         FROM staff_whatsapp_messages WHERE school_id = $1 AND direction = 'out' AND created_at >= $2 GROUP BY kind`,
+      [schoolId, istDayStart()]
+    );
+    res.json({
+      report_problem: digestSkipReason(row),
+      plan_problem: !row.plan_enabled ? "Today's plan is turned off in AI settings" : !(await schoolHasAi(schoolId)) ? 'School is not on an AI plan, so there is no daily plan' : null,
+      last: Object.fromEntries(last.rows.map((r) => [r.kind, r])),
+      today: Object.fromEntries(today.rows.map((r) => [r.kind, r])),
+    });
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+// Sends today's report now. Asks before sending it a second time (W-13).
+router.post('/digest/send', async (req, res) => {
+  try {
+    const schoolId = req.user.school_id;
+    const prev = await pool.query(
+      `SELECT created_at FROM staff_whatsapp_messages WHERE school_id = $1 AND kind = 'daily_report' AND direction = 'out' AND status <> 'failed' AND created_at >= $2 ORDER BY created_at DESC LIMIT 1`,
+      [schoolId, istDayStart()]
+    );
+    if (prev.rowCount && !req.body?.force) {
+      return res.status(409).json({
+        error: `Today's report was already sent at ${new Date(prev.rows[0].created_at).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit' })}. Send it again?`,
+        needs_confirm: true,
+      });
+    }
+    await audit({ schoolId, actorType: 'user', actorId: req.user.teacher_id, action: 'ops.digest_sent_manually' });
+    res.json(await sendDigestNow(schoolId, { trigger: 'manual' }));
   } catch (err) {
     sendError(res, err);
   }

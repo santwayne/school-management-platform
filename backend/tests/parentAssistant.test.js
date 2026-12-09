@@ -84,3 +84,55 @@ test('Punjabi parents get full Punjabi copy for every message', async () => {
   assert.match(pa.fee_due('Aman', '₹500', null), /[਀-੿]/);
   assert.notEqual(pa.safety, copy('hi').safety);
 });
+
+// ---------- Dec 2026 bug report: WhatsApp spellings, voice, "okh" ----------
+import { normalizeParentText, isAckMessage } from '../utils/parentText.js';
+import { hintLanguageRule } from '../services/aiService.js';
+import { langFromSarvam, transcriptUsable } from '../services/speechToText.js';
+
+test('bug 2: SMS / Hinglish spellings of a leave request are understood', () => {
+  const today = '2026-12-09';
+  const cases = [
+    ['kl aarav nhi aagega', '2026-12-10'],
+    ['aj beta ni ayega', '2026-12-09'],
+    ['parso riya school nahi jayegi', '2026-12-11'],
+    ['Aarav kal nahi aayega', '2026-12-10'],
+    ['kal nai aaega', '2026-12-10'],
+    ['aarav kal absent hoga', '2026-12-10'],
+    ["he won't come tomorrow", '2026-12-10'],
+    ['kal aarav nahi aa payega', '2026-12-10'],
+    ['आरव कल नहीं आएगा', '2026-12-10'],
+    ['ਅਰਵ ਕੱਲ੍ਹ ਨਹੀਂ ਆਵੇਗਾ', '2026-12-10'],
+  ];
+  for (const [text, date] of cases) {
+    assert.equal(keywordIntent(text), 'leave_request', text);
+    assert.deepEqual(parseLeaveDates(text, today), { from: date, to: date }, text);
+  }
+  assert.equal(normalizeParentText('kl aarav nhi aagega'), 'kal aarav nahi aayega');
+  // Still not a leave: holidays, homework, timetable.
+  assert.equal(keywordIntent('chutti kab hai'), 'holidays_events');
+  assert.equal(keywordIntent('aaj ka homework kya hai'), 'homework_today');
+});
+
+test('bug 3: "okh", "hmm", "ji" are acknowledgements and never switch the language', () => {
+  for (const t of ['okh', 'ok', 'okk', 'Ok.', 'hmm', 'hmmm', 'ji', 'theek hai', 'thik h', 'achha', '👍', '🙏', 'ok ji', 'thank you']) {
+    assert.ok(isAckMessage(t), t);
+    assert.equal(keywordIntent(t), 'thanks', t);
+  }
+  for (const t of ['ok fees kitni hai', 'photosynthesis kya hota hai', '1']) assert.equal(isAckMessage(t), false, t);
+  assert.equal(replyLanguage('okh', 'hinglish', 'en'), 'hinglish');
+  assert.equal(replyLanguage('👍', 'pa', null), 'pa');
+  assert.equal(replyLanguage('okh', null, null), 'hinglish');
+  assert.match(hintLanguageRule('hinglish'), /Hinglish/);
+  assert.equal(hintLanguageRule(null), null);
+});
+
+test('bug 1: speech-to-text helpers', () => {
+  assert.equal(langFromSarvam('pa-IN'), 'pa');
+  assert.equal(langFromSarvam('hi-IN'), 'hinglish');
+  assert.equal(langFromSarvam('en-IN'), 'en');
+  assert.equal(langFromSarvam(null), null);
+  assert.equal(transcriptUsable(''), false);
+  assert.equal(transcriptUsable(' . '), false);
+  assert.equal(transcriptUsable('Aarav kal nahi aayega'), true);
+});

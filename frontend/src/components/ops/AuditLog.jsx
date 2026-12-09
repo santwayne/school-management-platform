@@ -19,8 +19,25 @@ const ACTION_TEXT = {
   'exception.snoozed': 'Inbox item snoozed',
   'automation.run_now': 'Automation run by hand',
   'ops.digest_sent': 'Daily report sent',
+  'ops.digest_failed': 'Daily report NOT sent',
+  'ops.digest_skipped': 'Daily report skipped',
+  'ops.digest_sent_manually': 'Daily report sent by hand',
+  'ops.watchdog_digest': 'Daily report missing: retried',
+  'ops.watchdog_plan': "Today's plan missing: retried",
   'ops.settings_updated': 'Daily report settings changed',
+  'ops.midday_digest': 'Round-up sent on WhatsApp',
+  'ops.whatsapp_command': 'WhatsApp reply from staff acted on',
+  'ops.attendance_check': 'Attendance-marked check (10 AM)',
+  'ai.daily_plan': "Today's plan built",
+  'ai.daily_plan_skipped': "Today's plan skipped",
+  'whatsapp.staff_sent': 'WhatsApp to staff',
+  'whatsapp.staff_failed': 'WhatsApp to staff FAILED',
+  'whatsapp.staff_reply': 'WhatsApp reply from staff',
+  'whatsapp.staff_skipped': 'WhatsApp to staff skipped',
+  'exception.expired': 'Old inbox items closed automatically',
 };
+
+const KIND_TEXT = { daily_report: 'Daily report', daily_plan: "Today's plan", ops_alert: 'Alert', ops_digest: 'Round-up', parent_alert: 'Parent message', reply: 'Reply' };
 
 function describe(row) {
   if (ACTION_TEXT[row.action]) return ACTION_TEXT[row.action];
@@ -30,6 +47,12 @@ function describe(row) {
 
 function detailText(row) {
   const d = row.detail || {};
+  // Staff WhatsApp: who, what, and the delivery status from Meta.
+  if (row.action.startsWith('whatsapp.staff_')) {
+    const who = [d.role, d.to || d.from].filter(Boolean).join(' ');
+    const status = d.status ? ` · ${d.status}${d.error ? `: ${d.error}` : ''}` : '';
+    return `${KIND_TEXT[d.kind] ? `${KIND_TEXT[d.kind]}: ` : ''}${d.title || ''}${who ? ` (${who})` : ''}${status}`;
+  }
   if (d.title) return d.title;
   if (d.note) return d.note;
   if (d.automation_key) return d.automation_key;

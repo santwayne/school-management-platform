@@ -11,7 +11,7 @@ const CRON_TZ = process.env.CRON_TZ || 'Asia/Kolkata';
 // timezone before the schedule*() functions re-register them. Idempotent:
 // after the first run there is nothing left to remove.
 export async function purgeTimezonelessRepeatables() {
-  const queues = [guidanceQueue, teacherAttendanceQueue, libraryQueue, feeReminderQueue, pettyCashReminderQueue, staffLeaveReminderQueue, lowAttendanceAlertQueue, eventReminderQueue, performanceDriftQueue, weeklyProgressSummaryQueue, recurringDoubtQueue, aiAutomationQueue];
+  const queues = [guidanceQueue, teacherAttendanceQueue, libraryQueue, feeReminderQueue, pettyCashReminderQueue, staffLeaveReminderQueue, lowAttendanceAlertQueue, eventReminderQueue, performanceDriftQueue, weeklyProgressSummaryQueue, recurringDoubtQueue, aiAutomationQueue, opsDigestQueue, payrollQueue];
   let removed = 0;
   for (const q of queues) {
     const jobs = await q.getRepeatableJobs();
@@ -239,7 +239,12 @@ export async function scheduleOpsDailyDigest() {
       jobId: 'ops-daily-digest',
     }
   );
-  console.log('Operator daily digest job scheduled (8:00 AM IST).');
+  // Medium inbox items in one 1 PM and one 6 PM WhatsApp round-up (high
+  // items are pushed instantly; see services/opsAlerts.js).
+  for (const [pattern, jobId] of [[process.env.OPS_MIDDAY_CRON || '0 13 * * 1-6', 'ops-midday-digest-1pm'], [process.env.OPS_EVENING_CRON || '0 18 * * 1-6', 'ops-midday-digest-6pm']]) {
+    await opsDigestQueue.add('mediumDigest', {}, { repeat: { pattern, tz: 'Asia/Kolkata' }, removeOnComplete: true, jobId });
+  }
+  console.log('Operator daily digest job scheduled (8:00 AM IST), round-ups at 1 PM and 6 PM.');
 }
 
 // Admission follow-ups + campus-visit reminders, every 30 min. The worker

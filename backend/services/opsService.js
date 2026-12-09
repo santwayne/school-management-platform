@@ -165,9 +165,10 @@ export async function raiseException({
     if (!dedupeKey) {
       const r = await pool.query(
         `INSERT INTO ops_exceptions (school_id, source, severity, title, body, entity_type, entity_id, suggested_action, dedupe_key)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id, severity, whatsapp_pushed_at`,
         params
       );
+      queueWhatsAppPush(r.rows[0], source);
       return r.rows[0].id;
     }
     const r = await pool.query(
@@ -183,14 +184,30 @@ export async function raiseException({
            WHEN (CASE EXCLUDED.severity WHEN 'critical' THEN 4 WHEN 'high' THEN 3 WHEN 'medium' THEN 2 ELSE 1 END)
               > (CASE ops_exceptions.severity WHEN 'critical' THEN 4 WHEN 'high' THEN 3 WHEN 'medium' THEN 2 ELSE 1 END)
            THEN EXCLUDED.severity ELSE ops_exceptions.severity END
-       RETURNING id`,
+       RETURNING id, severity, whatsapp_pushed_at`,
       params
     );
+    queueWhatsAppPush(r.rows[0], source);
     return r.rows[0].id;
   } catch (err) {
     console.error('[ops] raiseException failed:', err.message);
     return null;
   }
+}
+
+// High / critical items go to the operator's WhatsApp straight away (W-03 /
+// W-04). Fire-and-forget after the row is saved: a WhatsApp problem must
+// never break the code that raised the item. A repeat of an item already
+// pushed is not pushed again; the health loop retries anything missed.
+const PUSH_SEVERITIES = new Set(['high', 'critical']);
+function queueWhatsAppPush(row, source) {
+  if (!row || !PUSH_SEVERITIES.has(row.severity) || row.whatsapp_pushed_at || source === 'whatsapp_staff') return;
+  if (process.env.OPS_ALERT_PUSH === '0') return;
+  setImmediate(() => {
+    import('./opsAlerts.js')
+      .then((m) => m.pushExceptionAlert(row.id))
+      .catch((err) => console.error('[ops] WhatsApp push failed:', err.message));
+  });
 }
 
 async function activeSchoolIds() {

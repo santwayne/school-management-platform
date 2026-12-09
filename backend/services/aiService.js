@@ -16,16 +16,27 @@ Instead, guide the student toward the solution with step-by-step hints and
 encourage critical thinking. Keep your response concise (3-5 sentences),
 simple, and encouraging. Respond in the same language the student wrote in.`;
 
-export async function generateAIHint(studentQuery) {
+// The chat's language as the parent assistant knows it. "okh" or "2" says
+// nothing about language, so the prompt must not rely on the message alone.
+export function hintLanguageRule(lang) {
+  if (lang === 'hinglish') return 'Reply in casual Hinglish (Hindi written in Latin/English letters, mixed with simple English words), even if the message itself is short or in English.';
+  if (lang === 'hi') return 'Reply in simple Hindi (Devanagari script).';
+  if (lang === 'pa') return 'Reply in simple Punjabi (Gurmukhi script).';
+  if (lang === 'en') return 'Reply in simple English.';
+  return null;
+}
+
+export async function generateAIHint(studentQuery, { lang = null } = {}) {
   if (!studentQuery || !studentQuery.trim()) {
-    return "I couldn't read your question — could you send it again?";
+    return lang === 'hinglish' ? 'Sawaal padh nahi paaya, please dobara bhejein.' : "I couldn't read your question — could you send it again?";
   }
+  const rule = hintLanguageRule(lang);
 
   try {
     const response = await anthropic.messages.create({
       model: DOUBT_MODEL,
       max_tokens: 300,
-      system: SYSTEM_PROMPT,
+      system: rule ? `${SYSTEM_PROMPT}\nLanguage: ${rule}` : SYSTEM_PROMPT,
       messages: [{ role: 'user', content: studentQuery }],
     });
 

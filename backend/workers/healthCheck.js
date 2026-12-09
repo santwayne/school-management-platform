@@ -3,6 +3,7 @@ import { getSchoolWhatsApp, verifyWhatsAppCredentials } from '../services/whatsa
 import pool from '../config/db.js';
 import { connection } from '../config/queue.js';
 import { isStale, recordRun, raiseException, raiseExceptionForAllSchools, autoResolve } from '../services/opsService.js';
+import { pushPendingAlerts, runDeliveryWatchdog, runAttendanceNotMarkedCheck, expireStaleItems } from '../services/opsAlerts.js';
 
 // ------------------------------------------------------------------
 // Control Center health check.
@@ -327,6 +328,21 @@ export async function runHealthCheck(now = new Date()) {
     }
 
     problems += await checkStaleAutomations(now);
+
+    // WhatsApp-first operations. These run here (not as BullMQ jobs) so they
+    // keep working even when Redis / the job scheduler is the thing broken.
+    for (const [name, fn] of [
+      ['delivery watchdog', () => runDeliveryWatchdog(now)],
+      ['attendance-not-marked check', () => runAttendanceNotMarkedCheck(now)],
+      ['instant alert sweep', () => pushPendingAlerts(now)],
+      ['inbox auto-close', () => expireStaleItems()],
+    ]) {
+      try {
+        await fn();
+      } catch (err) {
+        console.error(`[ops] ${name} failed:`, err.message);
+      }
+    }
 
     await recordRun({ key: 'ops_health_check', status: 'success', startedAt, itemsTotal: problems, meta: { problems } });
     return { problems };

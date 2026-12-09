@@ -118,6 +118,7 @@ test('plan picks the top 3 by priority, one per kind', () => {
 
 test('plan WhatsApp line is one line and tells how to approve', () => {
   const line = planWhatsAppLine([{ title: 'Fix fee reminders', action_id: 12 }, { title: 'Approve payroll' }]);
-  assert.equal(line, '1) Fix fee reminders (reply APPROVE 12) | 2) Approve payroll');
+  assert.equal(line, '1) Fix fee reminders | 2) Approve payroll. Reply APPROVE with the number (e.g. APPROVE 1), DONE 1, or LIST for everything');
+  assert.equal(planWhatsAppLine([{ title: 'Call back 2 enquiries', kind: 'admissions' }]), '1) Call back 2 enquiries. Reply LIST for all open items');
   assert.doesNotMatch(line, /\n/);
 });

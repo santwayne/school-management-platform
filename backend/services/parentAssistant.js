@@ -8,6 +8,8 @@ import { processPendingRequests } from './certificateService.js';
 import { createPaymentLinkRecord } from '../routes/paymentLinks.js';
 import { getStudentDues } from '../utils/feeDues.js';
 import { schoolHasAi } from './schoolPlans.js';
+import { normalizeParentText, isAckMessage } from '../utils/parentText.js';
+import { notifyStaff } from './staffAlerts.js';
 
 // ------------------------------------------------------------------
 // Parent WhatsApp assistant.
@@ -40,7 +42,8 @@ const KEYWORDS = [
   ['homework_today', /\b(homework|home work|hw|grih ?karya|aaj ka kaam)\b|होमवर्क|गृहकार्य/i],
   ['results', /\b(result|results|marks|report card|number kitne|grade card)\b/i],
   ['attendance', /\b(attendance|haaziri|hazri|kitne din absent|present tha|present thi)\b|हाज़िरी/i],
-  ['leave_request', /\b(leave|nahi aayega|nahi aayegi|nahi aaega|nahi aaegi|absent rahega|absent rahegi|chutti chahiye|chhutti chahiye|chutti leni|school nahi aa)\b/i],
+  // Matched against normalizeParentText() output, so "nhi aagega" arrives here as "nahi aayega".
+  ['leave_request', /\b(leave|nahi aayega|nahi aayegi|nahi aa payega|nahi aa payegi|nahi aa sakega|nahi aa sakegi|nahi aa raha|nahi aa rahi|school nahi (jayega|jayegi|aayega|aayegi|aa|ja)|absent (rahega|rahegi|hoga|hogi|rahenge)|chutti (chahiye|leni|de do|dedo|lena|chaiye)|won'?t (come|be coming|attend)|will not (come|attend)|will be absent|not coming (to school|tomorrow|today))\b|नहीं आएगा|नहीं आएगी|नहीं आयेगा|नहीं आयेगी|नही आएगा|छुट्टी चाहिए|ਨਹੀਂ ਆਵੇਗਾ|ਨਹੀਂ ਆਵੇਗੀ|ਛੁੱਟੀ ਚਾਹੀਦੀ/i],
   ['bus_location', /\b(bus|van)\b.*\b(kahan|kaha|where|location|kab|late|aayi|aai|pahunchi)\b|\b(where is the bus|bus location)\b|बस कहाँ/i],
   ['holidays_events', /\b(holiday|holidays|chutti|chhutti|event|events|ptm|function|annual day|exam date|exams kab|datesheet|date sheet)\b|छुट्टी/i],
   ['timetable', /\b(time ?table|kal kya|periods|schedule)\b/i],
@@ -48,12 +51,16 @@ const KEYWORDS = [
   ['talk_to_teacher', /\b(teacher se baat|class teacher|call teacher|meet teacher|teacher ko bolo|teacher se milna|talk to (the )?teacher)\b/i],
   ['complaint', /\b(complaint|shikayat|not happy|unhappy|problem with|badtameezi|rude)\b|शिकायत/i],
   ['menu', /^(menu|help|options|madad|\?)$/i],
-  ['thanks', /^(thanks|thank you|thank u|ok|okay|theek hai|thik hai|shukriya|dhanyavaad|👍|🙏)[.! ]*$/i],
 ];
 
+// Intent is matched on the normalised text ("kl aarav nhi aagega" →
+// "kal aarav nahi aayega"); a pure acknowledgement ("okh", "hmm", "ji") is
+// "thanks" and gets a 🙏 instead of going to the homework tutor.
 export function keywordIntent(text) {
-  const t = String(text || '').trim();
-  for (const [intent, re] of KEYWORDS) if (re.test(t)) return intent;
+  if (isAckMessage(text)) return 'thanks';
+  const raw = String(text || '').trim();
+  const t = normalizeParentText(raw);
+  for (const [intent, re] of KEYWORDS) if (re.test(t) || re.test(raw)) return intent;
   return null;
 }
 
@@ -61,7 +68,7 @@ export function keywordIntent(text) {
 // "kal" means tomorrow), "parso" → +2, "28/9" or "28-09" → that date this
 // year (next year if already past). Dates are IST calendar dates.
 export function parseLeaveDates(text, todayIso) {
-  const t = String(text || '').toLowerCase();
+  const t = normalizeParentText(text);
   const today = new Date(`${todayIso}T00:00:00Z`);
   const add = (n) => new Date(today.getTime() + n * 86400000).toISOString().slice(0, 10);
   const explicit = [...t.matchAll(/\b(\d{1,2})[/.-](\d{1,2})(?:[/.-](\d{2,4}))?\b/g)].map((m) => {
@@ -79,9 +86,9 @@ export function parseLeaveDates(text, todayIso) {
   }
   const days = t.match(/\b(\d{1,2})\s*(din|days)\b/);
   let start = null;
-  if (/\b(parso|day after tomorrow)\b/.test(t)) start = add(2);
-  else if (/\b(kal|tomorrow|kl)\b/.test(t)) start = add(1);
-  else if (/\b(aaj|today|abhi)\b/.test(t)) start = add(0);
+  if (/\b(parso|day after tomorrow)\b|परसों|ਪਰਸੋਂ/.test(t)) start = add(2);
+  else if (/\b(kal|tomorrow|kl|tmrw|tmr)\b|कल|ਕੱਲ੍ਹ|ਕੱਲ/.test(t)) start = add(1);
+  else if (/\b(aaj|today|abhi)\b|आज|ਅੱਜ/.test(t)) start = add(0);
   if (!start) return null;
   if (days) {
     const n = Math.min(Number(days[1]), 30);
@@ -125,6 +132,8 @@ const fmtDate = (d, lang) =>
 const HINGLISH_WORDS = /\b(hai|hain|kya|kitni|kitna|kitne|ji|bachha|bacha|beta|beti|chahiye|mera|meri|nahi|haan|karna|kaise|kab|kahan|kaha|aap|batao|bataiye|bata|ka|ki|ke|ko|se|mein|aayega|aayegi|kal|aaj|wala|wali)\b/i;
 const ENGLISH_SENTENCE = /\b(the|is|are|what|when|where|my|please|will|does|do|how|can|could|would|today|tomorrow)\b/i;
 export function replyLanguage(text, stateLang, preferred) {
+  // "ok", "okh", "hmm", a 🙏: no language of its own, so never a switch.
+  if (isAckMessage(text)) return stateLang || (preferred === 'en' ? 'en' : 'hinglish');
   const script = detectLanguage(text);
   if (script === 'hi' || script === 'pa') return script;
   const t = String(text || '');
@@ -173,6 +182,7 @@ const T = {
     safety: 'Aapne jo bataya woh bahut gambhir hai. Maine turant principal ko inform kar diya hai, school se koi aapko jaldi call karega. Agar bachha abhi khatre mein hai toh 112 par call karein.',
     human_paused: '',
     rate_limited: '',
+    voice_unclear: 'Voice note samajh nahi aaya, please likh ke bhejein. 🙏',
   },
   en: {
     which_child: (list) => `Which child is this about? Reply with a number:\n${list}`,
@@ -207,11 +217,13 @@ const T = {
     teacher: (n) => `I've told ${n}'s class teacher. They will contact you soon.`,
     complaint: "Your concern has been noted. Someone from the school will speak to you soon.",
     safety: "What you've described is serious. I've informed the principal right away and someone from the school will call you shortly. If your child is in danger right now, call 112.",
+    voice_unclear: "Sorry, I couldn't understand the voice note. Please type your message. 🙏",
   },
   hi: {
     which_child: (list) => `किस बच्चे के बारे में? नंबर लिखकर जवाब दें:\n${list}`,
     safety: 'आपने जो बताया वह बहुत गंभीर है। मैंने तुरंत प्रिंसिपल को सूचित कर दिया है, स्कूल से कोई आपको जल्द कॉल करेगा। अगर बच्चा अभी खतरे में है तो 112 पर कॉल करें।',
     absence_ack: (n) => `धन्यवाद, नोट कर लिया।${n ? ` ${n} के लिए` : ''} अब आपको कॉल नहीं आएगी।`,
+    voice_unclear: 'वॉइस नोट समझ नहीं आया, कृपया लिखकर भेजें। 🙏',
   },
   // Full Punjabi (Gurmukhi) copy. Before this, a parent writing in Punjabi
   // got Hindi/Hinglish replies — the guide promises Hindi, Punjabi or English.
@@ -247,6 +259,7 @@ const T = {
     cert_dup: (n, type) => `${n} ਦੇ ${type} ਦੀ ਬੇਨਤੀ ਪਹਿਲਾਂ ਹੀ ਚੱਲ ਰਹੀ ਹੈ।`,
     teacher: (n) => `ਮੈਂ ${n} ਦੇ ਕਲਾਸ ਟੀਚਰ ਨੂੰ ਦੱਸ ਦਿੱਤਾ ਹੈ। ਉਹ ਤੁਹਾਡੇ ਨਾਲ ਜਲਦੀ ਸੰਪਰਕ ਕਰਨਗੇ।`,
     complaint: 'ਤੁਹਾਡੀ ਗੱਲ ਨੋਟ ਕਰ ਲਈ ਗਈ ਹੈ। ਸਕੂਲ ਵੱਲੋਂ ਕੋਈ ਤੁਹਾਡੇ ਨਾਲ ਜਲਦੀ ਗੱਲ ਕਰੇਗਾ।',
+    voice_unclear: 'ਵੌਇਸ ਨੋਟ ਸਮਝ ਨਹੀਂ ਆਇਆ, ਕਿਰਪਾ ਕਰਕੇ ਲਿਖ ਕੇ ਭੇਜੋ। 🙏',
     safety: 'ਤੁਸੀਂ ਜੋ ਦੱਸਿਆ ਉਹ ਬਹੁਤ ਗੰਭੀਰ ਹੈ। ਮੈਂ ਤੁਰੰਤ ਪ੍ਰਿੰਸੀਪਲ ਨੂੰ ਸੂਚਿਤ ਕਰ ਦਿੱਤਾ ਹੈ, ਸਕੂਲ ਤੋਂ ਕੋਈ ਤੁਹਾਨੂੰ ਜਲਦੀ ਕਾਲ ਕਰੇਗਾ। ਜੇ ਬੱਚਾ ਹੁਣੇ ਖ਼ਤਰੇ ਵਿੱਚ ਹੈ ਤਾਂ 112 ’ਤੇ ਕਾਲ ਕਰੋ।',
   },
 };
@@ -446,6 +459,11 @@ const handlers = {
     );
     state.leave_reason_text = null;
     await audit({ schoolId: parent.school_id, actorType: 'ai', action: 'parent.leave_requested', entityType: 'student', entityId: child.id, detail: dates });
+    // The class teacher approves it, so they hear about it on WhatsApp now.
+    await notifyStaff({
+      schoolId: parent.school_id, audience: ['class_teacher'], kind: 'leave_request', classId: child.class_id, studentId: child.id,
+      summary: `${parent.name || 'Parent'} (${parent.phone}) asked for leave for ${child.name} on ${fmtDate(dates.from)}${dates.to !== dates.from ? ` to ${fmtDate(dates.to)}` : ''}: "${String(reason).slice(0, 200)}"`,
+    });
     return { text: c.leave_done(child.first, fmtDate(dates.from), fmtDate(dates.to)) };
   },
 
@@ -478,6 +496,11 @@ const handlers = {
   async talk_to_teacher({ child, c, text, parent }) {
     const t = await pool.query(`SELECT class_teacher_id FROM classes WHERE id = $1`, [child.class_id]);
     const teacherId = t.rows[0]?.class_teacher_id;
+    // WhatsApp to the class teacher; to the operator too when the class has none.
+    const sent = await notifyStaff({
+      schoolId: parent.school_id, audience: teacherId ? ['class_teacher'] : ['class_teacher', 'operator'], kind: 'talk_to_teacher', classId: child.class_id, studentId: child.id,
+      summary: `${parent.name || 'Parent'} (${parent.phone}), parent of ${child.name}, wants to talk: "${String(text).slice(0, 250)}"`,
+    });
     if (teacherId) {
       await pool.query(
         `INSERT INTO dashboard_notifications (school_id, trigger_event, recipient_type, recipient_id, student_id, channel_used, title, body)
@@ -490,7 +513,7 @@ const handlers = {
       source: 'parent_assistant',
       severity: teacherId ? 'low' : 'medium',
       title: `Parent of ${child.name} wants to talk to the teacher`,
-      body: `"${String(text).slice(0, 300)}"\n${parent.name}, ${parent.phone}.${teacherId ? ' The class teacher has been notified on their dashboard.' : ' This class has no class teacher assigned, so nobody was notified automatically.'}`,
+      body: `"${String(text).slice(0, 300)}"\n${parent.name}, ${parent.phone}.${teacherId ? ` The class teacher has been notified on their dashboard${sent.sent ? ' and on WhatsApp' : ' (WhatsApp could not be sent: check their number and opt-in on the staff record)'}.` : ' This class has no class teacher assigned.'}`,
       entityType: 'student',
       entityId: child.id,
       dedupeKey: `talk_teacher:${child.id}`,
@@ -499,6 +522,10 @@ const handlers = {
   },
 
   async complaint({ child, c, text, parent }) {
+    await notifyStaff({
+      schoolId: parent.school_id, audience: ['principal', 'operator', ...(child ? ['class_teacher'] : [])], kind: 'complaint', classId: child?.class_id, studentId: child?.id,
+      summary: `Complaint from ${parent.name || 'a parent'} (${parent.phone})${child ? `, parent of ${child.name}` : ''}: "${String(text).slice(0, 250)}"`,
+    });
     await raiseException({
       schoolId: parent.school_id,
       source: 'parent_assistant',
@@ -529,7 +556,10 @@ async function aiIntent(text) {
         system:
           'Classify a WhatsApp message a parent sent to their child\'s school. Reply with exactly one label and nothing else: ' +
           [...INTENTS.filter((i) => i !== 'thanks'), 'homework_doubt', 'other'].join(', ') +
-          '. Use safety for anything about a child being hurt, bullied, threatened, abused or unsafe. Use homework_doubt for a question about a school subject or a homework problem.',
+          '. Use safety for anything about a child being hurt, bullied, threatened, abused or unsafe. Use homework_doubt for a question about a school subject or a homework problem.\n' +
+          'Parents write in Hindi, Punjabi, English or Hinglish (Hindi in Latin letters) with SMS spellings: nhi/ni/nai = nahi, kl = kal, aj = aaj, aagega/ayega/aega = aayega. Examples:\n' +
+          '"kl aarav nhi aagega" = leave_request\n"aj beta ni ayega" = leave_request\n"riya parso school nahi jayegi" = leave_request\n"won\'t come tomorrow" = leave_request\n' +
+          '"fees kitni baaki h" = fee_balance\n"bus kab aayegi" = bus_location\n"teacher se baat krni h" = talk_to_teacher\n"okh" = thanks\n"hmm" = thanks\n"photosynthesis kya hota h" = homework_doubt',
         messages: [{ role: 'user', content: String(text).slice(0, 1000) }],
       },
       { headers: { 'x-api-key': process.env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' }, timeout: 15000 }
@@ -574,7 +604,11 @@ async function loadConversation(parent) {
   );
   const conv = r.rows[0];
   const expired = conv.state_expires_at && new Date(conv.state_expires_at) < new Date();
-  return { conv, state: expired ? {} : { ...(conv.state || {}) } };
+  // The half-finished question (awaiting a child / a date) expires after 30
+  // minutes, but the language the parent chose does not: a Hinglish chat
+  // stays Hinglish the next morning too.
+  const lang = conv.state?.lang;
+  return { conv, state: expired ? (lang ? { lang } : {}) : { ...(conv.state || {}) } };
 }
 
 async function saveConversation(parent, state, activeStudentId) {
@@ -590,9 +624,9 @@ async function saveConversation(parent, state, activeStudentId) {
 // Returns { handled: true } when the assistant replied, or
 // { handled: false } to let the caller run the homework-doubt pipeline.
 
-export async function handleParentMessage({ parent, text, waMessageId, repliedToAbsence = false }) {
+export async function handleParentMessage({ parent, text, waMessageId, repliedToAbsence = false, voice = false, langHint = null }) {
   const startedAt = new Date();
-  const fresh = await logParentMessage({ parent, direction: 'in', body: text, waMessageId });
+  const fresh = await logParentMessage({ parent, direction: 'in', body: voice ? `🎤 ${text}` : text, waMessageId });
   if (!fresh) return { handled: true, duplicate: true }; // Meta retry
 
   try {
@@ -633,7 +667,9 @@ export async function handleParentMessage({ parent, text, waMessageId, repliedTo
       return { handled: true, rateLimited: true };
     }
 
-    const lang = replyLanguage(text, state.lang, parent.preferred_language);
+    // A Punjabi voice note is transcribed in Latin letters; the speech
+    // service's detected language keeps the reply in Punjabi.
+    const lang = voice && langHint === 'pa' ? 'pa' : replyLanguage(text, state.lang, parent.preferred_language);
     const c = copy(lang);
     state.lang = lang;
 
@@ -666,7 +702,8 @@ export async function handleParentMessage({ parent, text, waMessageId, repliedTo
     if (!intent || intent === 'homework_doubt' || intent === 'other') {
       await saveConversation(parent, state, null);
       await pool.query(`UPDATE parent_messages SET intent = 'homework_doubt', handled_by = 'doubt_bot' WHERE wa_message_id = $1`, [waMessageId]);
-      return { handled: false };
+      // The doubt bot answers in the chat's language, not a guess from one word.
+      return { handled: false, lang };
     }
 
     // Safety first, never waits on a child choice.
@@ -684,6 +721,10 @@ export async function handleParentMessage({ parent, text, waMessageId, repliedTo
         dedupeKey: `safety:${parent.id}`,
       });
       await audit({ schoolId: parent.school_id, actorType: 'ai', action: 'parent.safety_escalated', entityType: 'parent', entityId: parent.id });
+      await notifyStaff({
+        schoolId: parent.school_id, audience: ['principal', 'operator', ...(named ? ['class_teacher'] : [])], kind: 'safety', classId: named?.class_id, studentId: named?.id,
+        summary: `URGENT safety concern from ${parent.name || 'a parent'} (${parent.phone})${named ? ` about ${named.name}` : ''}: "${String(text).slice(0, 250)}". Call them now.`,
+      });
       await replyToParent(parent, c.safety, { intent, handledBy: 'escalated', studentId: named?.id });
       await saveConversation(parent, state, null);
       await recordRun({ key: 'parent_assistant', schoolId: parent.school_id, status: 'success', startedAt, itemsTotal: 1, itemsSucceeded: 1 });
@@ -748,4 +789,16 @@ export async function handleParentMessage({ parent, text, waMessageId, repliedTo
     });
     return { handled: true, error: err.message };
   }
+}
+
+// Voice note that could not be turned into text: tell the parent, in the
+// chat's language, to type it instead (bug 1), and log both sides.
+export async function replyVoiceUnclear({ parent, waMessageId, reason = null }) {
+  const fresh = await logParentMessage({ parent, direction: 'in', body: '🎤 (voice note: not understood)', waMessageId, intent: 'voice_unclear' });
+  if (!fresh) return { handled: true, duplicate: true };
+  const conv = await pool.query('SELECT state FROM parent_conversations WHERE parent_id = $1', [parent.id]);
+  const lang = conv.rows[0]?.state?.lang || (parent.preferred_language === 'en' ? 'en' : parent.preferred_language === 'pa' ? 'pa' : 'hinglish');
+  await replyToParent(parent, copy(lang).voice_unclear, { intent: 'voice_unclear' });
+  if (reason) await audit({ schoolId: parent.school_id, actorType: 'ai', action: 'parent.voice_unclear', entityType: 'parent', entityId: parent.id, detail: { error: reason } });
+  return { handled: true, lang };
 }

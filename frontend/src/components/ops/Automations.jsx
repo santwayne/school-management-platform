@@ -47,6 +47,7 @@ export function AutomationsList() {
                   <td className="px-5 py-3 text-ink-soft">{timeAgo(a.last_run_at)}</td>
                   <td className="px-5 py-3">
                     <Light light={a.light} showLabel />
+                    {a.status_note && <div className="text-xs text-ink-soft mt-0.5">{a.status_note}</div>}
                   </td>
                 </tr>
               ))}

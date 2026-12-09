@@ -69,7 +69,17 @@ router.get('/attention', staffOnly, wrap(async (req, res) => {
       WHERE school_id = $1 AND ($2::boolean OR class_id = ANY($3::int[])) GROUP BY period ORDER BY period DESC LIMIT 12`,
     [req.user.school_id, all, classIds]
   );
-  const period = PERIOD_RE.test(req.query.period || '') ? req.query.period : periods.rows[0]?.period || null;
+  // W-14: a week whose run flagged nobody has no rows, so the list used to
+  // stay on the last week that did (e.g. 2026-W42). Default to the latest
+  // week that was actually checked, and list it even when it is empty.
+  const lastRun = await pool.query(
+    `SELECT detail->>'period' AS period, created_at FROM audit_log WHERE school_id = $1 AND action = 'ai.early_warning' ORDER BY created_at DESC LIMIT 1`,
+    [req.user.school_id]
+  );
+  const checked = lastRun.rows[0]?.period || null;
+  if (all && checked && !periods.rows.some((p) => p.period === checked)) periods.rows.unshift({ period: checked, n: 0, open: 0 });
+  periods.rows.sort((a, b) => String(b.period).localeCompare(String(a.period)));
+  const period = PERIOD_RE.test(req.query.period || '') ? req.query.period : (all && checked) || periods.rows[0]?.period || null;
   const { rows } = await pool.query(
     `SELECT f.id, f.student_id, s.name AS student_name, c.name AS class_name, f.class_id, f.period, f.score, f.signals, f.reason, f.first_step,
             f.status, f.action_note, f.decided_at, t.name AS decided_by_name
@@ -82,6 +92,7 @@ router.get('/attention', staffOnly, wrap(async (req, res) => {
   );
   res.json({
     period,
+    last_checked_at: lastRun.rows[0]?.created_at || null,
     periods: periods.rows,
     class_teacher: !all,
     teachers_notified_at: all && period ? await teachersNotifiedAt(req.user.school_id, period) : null,
@@ -139,9 +150,19 @@ router.post('/plan/generate', operatorOnly, wrap(async (req, res) => {
 // confirm delivery without waiting for 7:30 AM. Builds the plan first if
 // there is none yet. The per-number result is shown on the plan card.
 router.post('/plan/send', operatorOnly, wrap(async (req, res) => {
-  await cooldown(req.user.school_id, 'ai.daily_plan_sent_manually', 5);
   const date = istToday();
-  if (!(await getPlan(req.user.school_id, date))) await buildPlanForSchool(req.user.school_id, { send: false });
+  // W-13: sending the same plan twice by accident. Ask first; the panel
+  // resends with force=true after the person confirms.
+  const existing = await getPlan(req.user.school_id, date);
+  if (existing?.whatsapp_sent > 0 && !req.body?.force) {
+    return res.status(409).json({
+      error: `Today's plan was already sent on WhatsApp at ${new Date(existing.whatsapp_sent_at).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit' })}. Send it again?`,
+      already_sent_at: existing.whatsapp_sent_at,
+      needs_confirm: true,
+    });
+  }
+  await cooldown(req.user.school_id, 'ai.daily_plan_sent_manually', 5);
+  if (!existing) await buildPlanForSchool(req.user.school_id, { send: false });
   await audit({ schoolId: req.user.school_id, actorType: 'user', actorId: req.user.teacher_id, action: 'ai.daily_plan_sent_manually' });
   const out = await sendPlanWhatsApp(req.user.school_id, date);
   res.json({ ...out, plan: await getPlan(req.user.school_id, date) });

@@ -31,7 +31,18 @@ export default function TodayPlan() {
   };
   const generate = (force) => act(() => apiRequest('/api/ai-automation/plan/generate', { method: 'POST', body: { force } }));
   const decide = (id, approve) => act(() => apiRequest(`/api/assistant/actions/${id}/${approve ? 'approve' : 'reject'}`, { method: 'POST' }));
-  const sendNow = () => act(() => apiRequest('/api/ai-automation/plan/send', { method: 'POST' }));
+  // Asks before sending the same plan a second time (the server says 409).
+  const sendNow = () => act(async () => {
+    try {
+      return await apiRequest('/api/ai-automation/plan/send', { method: 'POST' });
+    } catch (err) {
+      if (err.status === 409 && err.data?.needs_confirm) {
+        if (!window.confirm(err.message)) return null;
+        return apiRequest('/api/ai-automation/plan/send', { method: 'POST', body: { force: true } });
+      }
+      throw err;
+    }
+  });
   const feedback = (key, value) => act(() => apiRequest(`/api/ai-automation/plan/items/${encodeURIComponent(key)}/feedback`, { method: 'POST', body: { feedback: value } }));
 
   if (!data) return null;
