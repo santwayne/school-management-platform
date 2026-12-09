@@ -1,4 +1,5 @@
 import express from 'express';
+import { istToday } from '../utils/aiAutomation.js';
 import multer from 'multer';
 import path from 'path';
 import { PutObjectCommand } from '@aws-sdk/client-s3';
@@ -109,7 +110,7 @@ router.post('/', requireAuth, handleUploadErrors, async (req, res) => {
     const activityRes = await client.query(
       `INSERT INTO activities (school_id, title, description, activity_date, created_by, visibility_scope)
        VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,
-      [schoolId, title, description || null, activity_date || new Date().toISOString().slice(0, 10), req.user.teacher_id, visibility_scope]
+      [schoolId, title, description || null, activity_date || istToday(), req.user.teacher_id, visibility_scope]
     );
     activity = activityRes.rows[0];
 

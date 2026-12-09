@@ -1,4 +1,5 @@
 import express from 'express';
+import { sendNoticeMessage } from '../services/staffAlerts.js';
 import pool from '../config/db.js';
 import { requireAuth } from '../middleware/auth.js';
 import { sendTextMessage } from '../services/whatsappService.js';
@@ -255,9 +256,12 @@ router.post('/send', requireAuth, async (req, res) => {
     let delivered = 0;
     let failed = 0;
     const recipientResults = [];
+    // Plain text only reaches people who wrote to the school in the last 24 h,
+    // so most parents never got broadcasts. school_notice template first.
+    const schoolName = (await pool.query('SELECT name FROM schools WHERE id = $1', [school_id])).rows[0]?.name;
     for (const { phone, label } of recipients) {
       try {
-        const result = await sendTextMessage(school_id, phone, message);
+        const result = await sendNoticeMessage(school_id, phone, { from: schoolName, text: message });
         delivered += 1;
         recipientResults.push({ phone, label, status: 'SENT', wa_message_id: result?.messages?.[0]?.id || null, error_message: null });
       } catch (sendErr) {

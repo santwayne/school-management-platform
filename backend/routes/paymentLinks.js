@@ -122,13 +122,24 @@ router.post('/', requireAuth, requireFinance, async (req, res) => {
   try {
     const { link, student } = await createPaymentLinkRecord(school_id, student_id, amount, req.user.teacher_id);
 
-    await sendTextMessage(
-      school_id,
-      student.phone,
-      `Fee payment due for ${student.name}: ₹${amount}. Pay securely here: ${link.razorpay_link_url}`
-    ).catch((err) => console.error('Payment link WhatsApp send failed (link was still created):', err.message));
+    // Plain text only reached parents who had written to the school in the
+    // last 24 hours. Same approved template as the automatic fee reminders.
+    let whatsapp = 'not_sent';
+    try {
+      const { send } = await import('../services/notificationService.js');
+      const r = await send({
+        schoolId: school_id,
+        triggerEvent: 'fee_payment_reminder',
+        recipients: [{ type: 'parent', studentId: Number(student_id) }],
+        variables: { amount, link_url: link.razorpay_link_url },
+      });
+      whatsapp = r.failed ? 'failed' : r.skipped ? 'not_sent' : 'sent';
+    } catch (err) {
+      whatsapp = 'failed';
+      console.error('Payment link WhatsApp send failed (link was still created):', err.message);
+    }
 
-    res.status(201).json(link);
+    res.status(201).json({ ...link, whatsapp });
   } catch (err) {
     if (err.statusCode) return res.status(err.statusCode).json({ error: err.message });
     console.error('Payment link creation error:', err.response?.data || err.message);

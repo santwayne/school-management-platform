@@ -1,4 +1,5 @@
 import express from 'express';
+import { istToday } from '../utils/aiAutomation.js';
 import pool from '../config/db.js';
 import { attendanceQueue, ESCALATION_DELAY_MS } from '../config/queue.js';
 import { requireAuth } from '../middleware/auth.js';
@@ -137,7 +138,7 @@ async function reportAbsenceAlertOutcome({ schoolId, notifications, unreachable,
         body: `The WhatsApp absence alert for today could not be sent${n.error ? ` (${n.error})` : ''}. Please call the parent directly.`,
         entityType: 'student',
         entityId: n.student_id,
-        dedupeKey: `absence_alert_failed:${n.student_id}:${new Date().toISOString().slice(0, 10)}`,
+        dedupeKey: `absence_alert_failed:${n.student_id}:${istToday()}`,
       });
     }
     for (const u of unreachable) {
@@ -151,7 +152,7 @@ async function reportAbsenceAlertOutcome({ schoolId, notifications, unreachable,
           : 'The parent has not opted in to WhatsApp, so no absence alert was sent. Call the parent today and ask them to opt in.',
         entityType: 'student',
         entityId: u.studentId,
-        dedupeKey: `absence_unreachable:${u.studentId}:${new Date().toISOString().slice(0, 10)}`,
+        dedupeKey: `absence_unreachable:${u.studentId}:${istToday()}`,
       });
     }
   } catch (err) {
@@ -197,6 +198,15 @@ router.post('/mark', requireAuth, async (req, res) => {
           [record.student_id, school_id]
         );
         const parent = parentRes.rows[0];
+
+        // Saving the register again (one correction, then "Save" for the
+        // whole class) used to re-send the alert and queue a second voice
+        // call for every absent child. One alert per absence.
+        const already = await client.query(
+          `SELECT 1 FROM notification_log WHERE attendance_id = $1 AND type = 'whatsapp' AND status <> 'FAILED' LIMIT 1`,
+          [attendanceId]
+        );
+        if (already.rowCount) continue;
 
         // STRICT COMPLIANCE GATE — only ever contact OPTED_IN parents,
         // enforced here at the query/insert level, not just in the UI.

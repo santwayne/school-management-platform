@@ -310,6 +310,13 @@ router.post('/webhook', webhookLimiter, async (req, res) => {
       return res.sendStatus(200);
     }
 
+    // A parent tapping a quick-reply button on one of our templates sends
+    // type "button": treat the button's words as what they typed (staff
+    // buttons were handled just above).
+    if (message.type === 'button' && message.button?.text) {
+      message = { ...message, type: 'text', text: { body: message.button.text } };
+    }
+
     // Fee collector check runs first — a registered collector's number is
     // never also a parent number, so this branch is exclusive. The same
     // registered number also doubles as the "registered staff number" for
@@ -422,6 +429,12 @@ router.post('/webhook', webhookLimiter, async (req, res) => {
       return res.sendStatus(200);
     }
 
+    // A new number sending a photo / file / video got no answer at all.
+    if (!parent && ['image', 'document', 'video'].includes(message.type)) {
+      await sendTextMessage(inboundSchoolId, fromPhone, 'Namaste! Please apna sawaal likh ke bhejein (admission, fees, class...). / Please type your question and we will reply right away.').catch(() => {});
+      return res.sendStatus(200);
+    }
+
     // A parent of a current student can also be a prospective parent (a
     // younger sibling) or be replying to an admission follow-up. Those
     // messages belong to the admission assistant, not to the parent
@@ -506,7 +519,16 @@ router.post('/webhook', webhookLimiter, async (req, res) => {
         userMessageText = await extractDoubtImage(base64Image, mimeType || 'image/jpeg');
       }
     } else {
-      return res.sendStatus(200); // unsupported message type (audio/video/etc.) — ignore for now
+      // Videos and files can't be read; say so instead of going silent.
+      // Stickers, reactions, locations and contacts need no reply.
+      if (['document', 'video'].includes(message.type)) {
+        const conv = await pool.query('SELECT state FROM parent_conversations WHERE parent_id = $1', [parent.id]).catch(() => ({ rows: [] }));
+        const lang = conv.rows[0]?.state?.lang;
+        await sendTextMessage(inboundSchoolId, fromPhone, lang === 'en'
+          ? 'Sorry, I can only read text, photos and voice notes. Please type your message or send a photo.'
+          : 'Maaf kijiye, main sirf text, photo aur voice note samajh sakta hoon. Please likh ke ya photo bhejein.').catch(() => {});
+      }
+      return res.sendStatus(200);
     }
 
     const aiResponseHint = doubtAi

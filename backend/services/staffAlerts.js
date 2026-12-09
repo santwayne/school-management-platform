@@ -20,6 +20,30 @@ import { raiseException, audit, recordRun } from './opsService.js';
 // ------------------------------------------------------------------
 
 export const PARENT_ALERT_TEMPLATE = process.env.WHATSAPP_PARENT_ALERT_TEMPLATE || 'parent_message_alert';
+// Free-form messages (broadcasts, class notes, staff notices) only reach
+// people who wrote to the school in the last 24 hours; everyone else needs
+// an approved template. Utility, English:
+//   school_notice  "Message from {{1}}: {{2}}"
+export const SCHOOL_NOTICE_TEMPLATE = process.env.WHATSAPP_SCHOOL_NOTICE_TEMPLATE || 'school_notice';
+
+// Sends a free-text notice the way Meta allows outside the 24-hour window:
+// the school_notice template first, a plain text if that template is not
+// approved yet. Throws only when both fail. Returns the Meta response.
+export async function sendNoticeMessage(schoolId, toPhone, { from, text }) {
+  const to = digits(toPhone);
+  const flat = String(text || '').replace(/\s+/g, ' ').trim();
+  try {
+    return await sendTemplateMessage(schoolId, to, SCHOOL_NOTICE_TEMPLATE, 'en', [from || 'your school', flat.length > 1000 ? `${flat.slice(0, 997)}…` : flat]);
+  } catch (templateErr) {
+    try {
+      return await sendTextMessage(schoolId, to, text);
+    } catch (textErr) {
+      const reason = metaError(templateErr);
+      textErr.message = `template ${SCHOOL_NOTICE_TEMPLATE}: ${reason} | text: ${metaError(textErr)}`;
+      throw textErr;
+    }
+  }
+}
 
 export const maskPhone = (p) => (p ? `••••${String(p).replace(/\D/g, '').slice(-4)}` : '');
 const digits = (p) => String(p || '').replace(/\D/g, '');

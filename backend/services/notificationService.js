@@ -191,8 +191,24 @@ export async function send({ triggerEvent, recipients, variables = {}, attachmen
           errorMessage, batchKey, link,
         ]
       );
-      if (whatsappStatus === 'failed') failed += 1;
-      else sent += 1;
+      if (whatsappStatus === 'failed') {
+        failed += 1;
+        // A send Meta refused outright (bad number, template problem) used to
+        // be visible only in the server log. Same inbox treatment as a later
+        // "not delivered" report from Meta.
+        if (resolved.recipientType === 'parent') {
+          const { escalateParentDeliveryFailure } = await import('./opsAlerts.js');
+          await escalateParentDeliveryFailure({ schoolId, parentId: resolved.recipientId, studentId: resolved.studentId, what: triggerEvent, reason: errorMessage });
+        } else {
+          const { raiseException } = await import('./opsService.js');
+          await raiseException({
+            schoolId, source: 'whatsapp_staff', severity: 'medium',
+            title: `WhatsApp to ${resolved.recipientType === 'staff' ? 'staff' : 'a student'} could not be sent (${String(triggerEvent).replace(/_/g, ' ')})`,
+            body: `${resolved.recipientType} #${resolved.recipientId}: ${errorMessage}\n\nCheck their WhatsApp number, and that the template "${template.whatsapp_template_name}" is approved in Meta.`,
+            dedupeKey: `notify_failed:${triggerEvent}`,
+          });
+        }
+      } else sent += 1;
     } catch (err) {
       console.error('[NotificationService] Failed to write dashboard_notifications row:', err.message);
       failed += 1;

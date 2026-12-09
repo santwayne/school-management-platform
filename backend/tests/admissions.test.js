@@ -78,3 +78,13 @@ test('parseYesNo understands Hindi and Punjabi script', () => {
   assert.equal(parseYesNo('ਹਾਂ ਜੀ'), true);
   assert.equal(parseYesNo('ਨਹੀਂ ਚਾਹੀਦੀ'), false);
 });
+
+test('Dec 2026 sweep: SMS spellings in admission replies', async () => {
+  const { parseYesNo, quickIntent, parentMessageIsForAdmissions, detectLanguage } = await import('../services/admissionAgent.js');
+  for (const t of ['nhi', 'ni', 'nai', 'nahi chahiye', 'transport nhi chahiye']) assert.equal(parseYesNo(t), false, t);
+  for (const t of ['haan', 'haan chahiye', 'yes']) assert.equal(parseYesNo(t), true, t);
+  assert.equal(quickIntent('फीस कितनी है'), 'ask_fee');
+  assert.equal(quickIntent('fees kitni h'), 'ask_fee');
+  assert.equal(parentMessageIsForAdmissions({ text: 'chote bete ka admision chahiye' }), true);
+  assert.equal(detectLanguage('kitne din lagenge'), 'hinglish');
+});

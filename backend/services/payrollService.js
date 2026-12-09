@@ -241,11 +241,13 @@ export async function approvePayroll(schoolId, runId, user) {
     // Template (Utility, en): payslip_ready {{1}} name, {{2}} month, {{3}} net
     // "Hi {{1}}, your payslip for {{2}} is ready. Net pay: {{3}}. You can download it in the Waynur app."
     if (s.whatsapp_opt_in_status === 'OPTED_IN' && s.whatsapp_number) {
-      try {
-        await sendTemplateMessage(schoolId, String(s.whatsapp_number).replace(/^\+/, ''), process.env.WHATSAPP_PAYSLIP_TEMPLATE || 'payslip_ready', 'en', [s.name, periodLabel(run.period), inr(s.net_pay)]);
-      } catch (err) {
-        console.error(`[payroll] payslip WhatsApp to ${s.teacher_id} failed:`, err.response?.data?.error?.message || err.message);
-      }
+      // Logged + shown in the inbox if it fails (used to be a server log only).
+      const { sendStaffWhatsApp } = await import('./staffAlerts.js');
+      await sendStaffWhatsApp({
+        schoolId, phone: s.whatsapp_number, kind: 'payslip', template: process.env.WHATSAPP_PAYSLIP_TEMPLATE || 'payslip_ready',
+        params: [s.name, periodLabel(run.period), inr(s.net_pay)], recipientRole: 'staff', recipientTeacherId: s.teacher_id,
+        title: `Payslip ${periodLabel(run.period)}: ${s.name}`, refType: 'payslip', refId: s.id,
+      });
     }
     await pool.query('UPDATE payslips SET notified_at = NOW() WHERE id = $1', [s.id]);
   }
