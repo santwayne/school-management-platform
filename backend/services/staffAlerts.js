@@ -1,6 +1,7 @@
 import pool from '../config/db.js';
 import { sendTemplateMessage, sendTextMessage } from './whatsappService.js';
 import { raiseException, audit, recordRun } from './opsService.js';
+import { nameForNumber, staffForNumber } from '../utils/staffNumbers.js';
 
 // ------------------------------------------------------------------
 // WhatsApp to SCHOOL STAFF (class teacher, principal, operator).
@@ -206,22 +207,28 @@ async function staffRecipients(schoolId, audience, classId) {
   const out = [];
   if (audience.includes('class_teacher') && classId) {
     const t = await pool.query(
-      `SELECT t.id, t.name, t.whatsapp_number, t.whatsapp_opt_in_status FROM classes c JOIN teachers t ON t.id = c.class_teacher_id WHERE c.id = $1 AND c.school_id = $2`,
+      `SELECT t.id, t.name, COALESCE(t.whatsapp_number, t.phone) AS whatsapp_number, t.whatsapp_opt_in_status FROM classes c JOIN teachers t ON t.id = c.class_teacher_id WHERE c.id = $1 AND c.school_id = $2`,
       [classId, schoolId]
     );
     const teacher = t.rows[0];
     if (teacher?.whatsapp_number && teacher.whatsapp_opt_in_status === 'OPTED_IN') {
       out.push({ role: 'class_teacher', name: teacher.name, phone: teacher.whatsapp_number, teacherId: teacher.id });
     } else if (teacher) {
-      out.push({ role: 'class_teacher', name: teacher.name, phone: null, teacherId: teacher.id, skipped: teacher.whatsapp_number ? 'not opted in to WhatsApp' : 'no WhatsApp number on the staff record' });
+      out.push({ role: 'class_teacher', name: teacher.name, phone: null, teacherId: teacher.id, skipped: teacher.whatsapp_number ? 'WhatsApp opt-in is off on their staff record' : 'no phone or WhatsApp number on the staff record' });
     }
   }
   if (audience.includes('principal') || audience.includes('operator')) {
+    // Bug 3: number from Daily report settings, and the name of whoever that
+    // number belongs to on the staff list (never another person's name).
     const s = await pool.query(`SELECT principal_digest_phone, operator_digest_phone FROM school_settings WHERE school_id = $1`, [schoolId]);
-    const names = await pool.query(`SELECT role, name FROM teachers WHERE school_id = $1 AND role IN ('principal','operator') ORDER BY id`, [schoolId]);
-    const nameFor = (role) => names.rows.find((n) => n.role === role)?.name || (role === 'principal' ? 'Principal' : 'Operator');
-    if (audience.includes('principal') && s.rows[0]?.principal_digest_phone) out.push({ role: 'principal', name: nameFor('principal'), phone: s.rows[0].principal_digest_phone });
-    if (audience.includes('operator') && s.rows[0]?.operator_digest_phone) out.push({ role: 'operator', name: nameFor('operator'), phone: s.rows[0].operator_digest_phone });
+    const staff = await pool.query(`SELECT id, role, name, phone, whatsapp_number FROM teachers WHERE school_id = $1 ORDER BY id`, [schoolId]);
+    const add = (role, phone) => {
+      if (!phone) return;
+      const owner = staffForNumber(staff.rows, phone, role);
+      out.push({ role, name: nameForNumber(staff.rows, phone, role), phone, teacherId: owner?.id || null });
+    };
+    if (audience.includes('principal')) add('principal', s.rows[0]?.principal_digest_phone);
+    if (audience.includes('operator')) add('operator', s.rows[0]?.operator_digest_phone);
   }
   // The same person can be class teacher and principal: one message per number.
   const seen = new Set();
@@ -250,7 +257,7 @@ export async function notifyStaff({ schoolId, audience = ['class_teacher'], kind
           source: 'whatsapp_staff',
           severity: kind === 'safety' ? 'high' : 'medium',
           title: `Class teacher ${r.name} could not be told on WhatsApp`,
-          body: `${r.skipped}. Parent's message: ${String(summary).slice(0, 250)}\n\nAdd their WhatsApp number and opt-in on the staff record so parent messages reach them.`,
+          body: `${r.skipped}. Parent's message: ${String(summary).slice(0, 250)}\n\nFix: Admin → Staff → edit ${r.name} → turn on "WhatsApp alerts" (or "Opt in all staff"). A teacher who messages the school number is also opted in automatically.`,
           entityType: 'teacher',
           entityId: r.teacherId,
           dedupeKey: `staff_no_wa:${r.teacherId}`,

@@ -10,6 +10,7 @@ import { sttConfigured } from '../services/speechToText.js';
 import { schoolHasAi } from '../services/schoolPlans.js';
 import { istDayStart } from '../services/opsAlerts.js';
 import { digestPhoneClash } from '../utils/digestPhone.js';
+import { digestNumberWarnings } from '../utils/staffNumbers.js';
 
 const router = express.Router();
 router.use(requireAuth, requireOperator);
@@ -343,6 +344,12 @@ router.get('/audit', async (req, res) => {
 
 // ---------- Digest settings & preview ----------
 
+// Bug 3: does each Daily report number belong to the right staff member?
+async function numberWarnings(schoolId, operatorPhone, principalPhone) {
+  const staff = await pool.query(`SELECT id, name, role, phone, whatsapp_number FROM teachers WHERE school_id = $1 ORDER BY id`, [schoolId]);
+  return digestNumberWarnings({ operatorPhone, principalPhone, staff: staff.rows });
+}
+
 router.get('/settings', async (req, res) => {
   try {
     const r = await pool.query(
@@ -351,7 +358,8 @@ router.get('/settings', async (req, res) => {
        FROM school_settings WHERE school_id = $1`,
       [req.user.school_id]
     );
-    res.json(r.rows[0] || { operator_digest_phone: null, principal_digest_phone: null, digest_enabled: true, digest_language: 'hinglish', ops_alerts_enabled: true, ops_item_expiry_days: 21 });
+    const row = r.rows[0] || { operator_digest_phone: null, principal_digest_phone: null, digest_enabled: true, digest_language: 'hinglish', ops_alerts_enabled: true, ops_item_expiry_days: 21 };
+    res.json({ ...row, number_checks: await numberWarnings(req.user.school_id, row.operator_digest_phone, row.principal_digest_phone) });
   } catch (err) {
     sendError(res, err);
   }
@@ -400,7 +408,7 @@ router.put('/settings', async (req, res) => {
     await audit({ schoolId: req.user.school_id, actorType: 'user', actorId: req.user.teacher_id, action: 'ops.settings_updated', detail: {
       note: [typeof digest_enabled === 'boolean' ? `daily report ${digest_enabled ? 'ON' : 'OFF'}` : null, typeof ops_alerts_enabled === 'boolean' ? `instant alerts ${ops_alerts_enabled ? 'ON' : 'OFF'}` : null, digest_language ? `language ${digest_language}` : null].filter(Boolean).join(', ') || null,
     } });
-    res.json({ ok: true });
+    res.json({ ok: true, number_checks: await numberWarnings(req.user.school_id, op, pr) });
   } catch (err) {
     sendError(res, err);
   }

@@ -3175,3 +3175,21 @@ ON CONFLICT (automation_key) DO NOTHING;
 -- empty-payroll fix have nothing to approve. Close them once.
 UPDATE ops_exceptions SET status = 'resolved', resolved_at = NOW(), resolution_note = 'Closed automatically: empty payroll (0 staff, ₹0), nothing to approve'
  WHERE status IN ('open', 'snoozed') AND source = 'payslip' AND title ~ ': 0 staff, ₹0$';
+
+-- Dec 10 staff WhatsApp fixes ----------------------------------------------
+-- Bug 1/2: a staff member's own STOP is remembered, so "opt in everyone" and
+-- automatic opt-in on their first message never override it.
+ALTER TABLE teachers ADD COLUMN IF NOT EXISTS whatsapp_opted_out_self BOOLEAN NOT NULL DEFAULT FALSE;
+-- Bug 2: a staff member who messages the school number is opted in automatically.
+ALTER TABLE school_settings ADD COLUMN IF NOT EXISTS staff_auto_opt_in BOOLEAN NOT NULL DEFAULT TRUE;
+-- Staff opted in without a WhatsApp number get their phone, so every sender
+-- finds a number.
+UPDATE teachers SET whatsapp_number = phone
+ WHERE whatsapp_opt_in_status = 'OPTED_IN' AND whatsapp_number IS NULL AND phone IS NOT NULL;
+-- Bug 2: admission enquiries created because a teacher's "hello" reached the
+-- admission assistant. Close them so no follow-ups go to the teacher.
+UPDATE admission_enquiries e
+   SET stage = 'lost', lost_reason = 'staff number', next_followup_at = NULL, updated_at = NOW(),
+       notes = CONCAT_WS(E'\n', e.notes, 'Closed automatically: this number belongs to a staff member.')
+ WHERE e.stage IN ('new', 'qualifying') AND e.converted_student_id IS NULL AND e.source = 'whatsapp'
+   AND EXISTS (SELECT 1 FROM teachers t WHERE t.school_id = e.school_id AND (t.phone = e.phone OR t.whatsapp_number = e.phone));

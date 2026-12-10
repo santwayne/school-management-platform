@@ -7,6 +7,8 @@ import { parseTeacherCommand, matchClassSubject } from '../utils/teacherCommand.
 import { AssistantError, chat, decideAction } from './assistantService.js';
 import { handleOpsReply } from './opsAlerts.js';
 import { logStaffInbound } from './staffAlerts.js';
+import { consentKeyword } from '../utils/consent.js';
+import { findStaffByPhone, shouldAutoOptIn, staffAutoOptInEnabled, setStaffWhatsApp, closeStaffEnquiries } from './staffWhatsappOptIn.js';
 
 const HELP =
   'To create homework or a lesson plan, send:\n' +
@@ -21,13 +23,11 @@ const HELP =
 // parent/collector flow continue. Nothing here sends to a class until the
 // teacher explicitly replies SHARE — drafts are saved first.
 export async function handleTeacherMessage({ schoolId, fromCandidates, fromPhone, message }) {
-  const t = await pool.query(
-    `SELECT id, name, role FROM teachers
-      WHERE school_id = $1 AND whatsapp_number = ANY($2::text[]) AND role IN ('teacher', 'principal', 'operator')
-      ORDER BY CASE role WHEN 'principal' THEN 0 WHEN 'operator' THEN 1 ELSE 2 END LIMIT 1`,
-    [schoolId, fromCandidates]
-  );
-  const teacher = t.rows[0] || null;
+  // Bug 2 (Dec 10): staff were matched on the WhatsApp number only. Most
+  // staff records just have a phone, so a teacher's "hello" was treated as
+  // a new number and answered by the admission assistant (and created a
+  // fake enquiry). Match the plain phone too, any staff role, opted in or not.
+  const teacher = await findStaffByPhone(schoolId, fromCandidates);
 
   // W-02: the numbers in Control Center → Daily report get the daily report,
   // the plan and every alert, so their replies are ops commands / Ask AI —
@@ -42,11 +42,22 @@ export async function handleTeacherMessage({ schoolId, fromCandidates, fromPhone
   const user = { school_id: schoolId, role: teacher.role, teacher_id: teacher.id };
 
   const text = message.type === 'text' ? message.text?.body : message[message.type]?.caption;
-  const command = teacher.role === 'operator' ? null : parseTeacherCommand(text);
-  // Not for us (e.g. a staff member who is also a parent) — fall through.
-  if (!command) return false;
+  const canTeach = ['teacher', 'principal'].includes(teacher.role);
+  const command = canTeach ? parseTeacherCommand(text) : null;
 
   const reply = (body) => sendTextMessage(schoolId, fromPhone, body).catch((e) => console.error('[teacherWhatsapp] reply failed:', e.message));
+
+  if (!command) {
+    // A staff member who is also a parent here, or a fee collector sending a
+    // receipt, keeps the existing parent / collector handling.
+    const other = await pool.query(
+      `SELECT EXISTS (SELECT 1 FROM parents WHERE school_id = $1 AND phone = ANY($2::text[])) AS parent,
+              EXISTS (SELECT 1 FROM fee_collectors WHERE school_id = $1 AND whatsapp_number = ANY($2::text[])) AS collector`,
+      [schoolId, fromCandidates]
+    );
+    if (other.rows[0]?.parent || other.rows[0]?.collector) return false;
+    return handleStaffChat({ schoolId, fromCandidates, fromPhone, message, text, teacher, canTeach, reply });
+  }
 
   try {
     if (command.type === 'share') {
@@ -110,6 +121,42 @@ export async function handleTeacherMessage({ schoolId, fromCandidates, fromPhone
       await reply('Sorry, something went wrong and nothing was saved. Please try again or use the Teacher Portal.');
     }
   }
+  return true;
+}
+
+// Any other message from a staff number (bug 2): never the admission
+// assistant. Handles STOP / START, opts them in automatically on their
+// first message (school setting, on by default — never after their own
+// STOP), closes any enquiry their number created, and answers with what
+// they can do here.
+async function handleStaffChat({ schoolId, fromCandidates, fromPhone, message, text, teacher, canTeach, reply }) {
+  await logStaffInbound({ schoolId, phone: fromPhone, body: text || `[${message.type}]`, waMessageId: message.id, role: teacher.role });
+  await closeStaffEnquiries(schoolId, fromCandidates).catch((err) => console.error('[teacherWhatsapp] enquiry close failed:', err.message));
+
+  const keyword = message.type === 'text' ? consentKeyword(text || '') : null;
+  if (keyword) {
+    const optIn = keyword === 'start';
+    await setStaffWhatsApp({ schoolId, teacherId: teacher.id, optIn, whatsappNumber: optIn ? fromCandidates[0] : undefined, by: 'staff_keyword' });
+    await reply(optIn
+      ? 'WhatsApp messages from the school are turned on again. You will get parent messages and school alerts here. Reply STOP to turn them off.'
+      : 'Okay, the school will not send you WhatsApp messages any more. Reply START any time to turn them back on.');
+    return true;
+  }
+
+  let optedInNow = false;
+  if (shouldAutoOptIn({ autoOptInEnabled: await staffAutoOptInEnabled(schoolId), status: teacher.whatsapp_opt_in_status, optedOutSelf: teacher.whatsapp_opted_out_self })) {
+    // The number they wrote from is the one to use.
+    await setStaffWhatsApp({ schoolId, teacherId: teacher.id, optIn: true, whatsappNumber: fromCandidates[0], by: 'staff_message' });
+    optedInNow = true;
+  }
+
+  const school = await pool.query('SELECT name FROM schools WHERE id = $1', [schoolId]);
+  const lines = [`Namaste ${teacher.name}! This is the ${school.rows[0]?.name || 'school'} Waynur number for staff.`];
+  if (optedInNow) lines.push('WhatsApp alerts are now ON for you: parent messages for your class and school alerts will come here. Reply STOP to turn them off.');
+  else if (teacher.whatsapp_opt_in_status !== 'OPTED_IN') lines.push('WhatsApp alerts are OFF for you. Reply START to get parent messages and school alerts here.');
+  lines.push('');
+  lines.push(canTeach ? HELP : 'For fees, library and records please use the Waynur app. School alerts for you will come on this number.');
+  await reply(lines.join('\n'));
   return true;
 }
 
