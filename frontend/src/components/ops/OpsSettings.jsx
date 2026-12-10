@@ -8,10 +8,14 @@ export default function OpsSettings() {
   const [error, setError] = useState('');
   const [saved, setSaved] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [checks, setChecks] = useState(null);
 
   useEffect(() => {
     apiRequest('/api/ops/settings')
-      .then((s) => setForm({ ...s, operator_digest_phone: s.operator_digest_phone || '', principal_digest_phone: s.principal_digest_phone || '' }))
+      .then((s) => {
+        setChecks(s.number_checks || null);
+        setForm({ ...s, operator_digest_phone: s.operator_digest_phone || '', principal_digest_phone: s.principal_digest_phone || '' });
+      })
       .catch((e) => setError(e.message));
     apiRequest('/api/ops/digest/preview').then(setPreview).catch(() => {});
   }, []);
@@ -21,7 +25,9 @@ export default function OpsSettings() {
     setSaving(true);
     setSaved(false);
     try {
-      await apiRequest('/api/ops/settings', { method: 'PUT', body: form });
+      const { number_checks, ...body } = form;
+      const r = await apiRequest('/api/ops/settings', { method: 'PUT', body });
+      setChecks(r.number_checks || null);
       setSaved(true);
       setError('');
       apiRequest('/api/ops/digest/preview').then(setPreview).catch(() => {});
@@ -49,10 +55,12 @@ export default function OpsSettings() {
           <label className="block text-sm">
             <span className="text-ink-soft">Operator's WhatsApp number</span>
             <input value={form.operator_digest_phone} onChange={set('operator_digest_phone')} placeholder="98765 43210" inputMode="tel" className="mt-1 w-full px-3 py-2 rounded-lg border border-cream-deep" />
+            <NumberCheck check={checks?.operator} onUse={(p) => setForm({ ...form, operator_digest_phone: p })} />
           </label>
           <label className="block text-sm">
             <span className="text-ink-soft">Principal's WhatsApp number</span>
             <input value={form.principal_digest_phone} onChange={set('principal_digest_phone')} placeholder="98765 43210" inputMode="tel" className="mt-1 w-full px-3 py-2 rounded-lg border border-cream-deep" />
+            <NumberCheck check={checks?.principal} onUse={(p) => setForm({ ...form, principal_digest_phone: p })} />
           </label>
         </div>
         <label className="block text-sm max-w-xs">
@@ -94,6 +102,26 @@ export default function OpsSettings() {
         </section>
       )}
     </div>
+  );
+}
+
+// Bug 3: whose number is this? Shows the staff member it belongs to, or a
+// warning when it belongs to someone else / nobody (checked on load and save).
+function NumberCheck({ check, onUse }) {
+  if (!check) return null;
+  if (!check.warning) {
+    return check.owner ? <span className="block text-xs text-ink-soft mt-1">✓ {check.owner.name}'s number on the staff list</span> : null;
+  }
+  return (
+    <span className="block text-xs text-amber-700 mt-1">
+      ⚠ {check.warning}
+      {check.suggested_phone && (
+        <button type="button" onClick={() => onUse(check.suggested_phone)} className="ml-1 underline">
+          Use {check.suggested_phone}
+        </button>
+      )}
+      <span className="block text-ink-soft">Save to check again.</span>
+    </span>
   );
 }
 

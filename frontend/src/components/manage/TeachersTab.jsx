@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Search, Plus, Pencil, Trash2, X, UploadCloud } from 'lucide-react';
+import { Search, Plus, Pencil, Trash2, X, UploadCloud, MessageCircle } from 'lucide-react';
 import { apiRequest } from '../../api';
 import { normalizePhone } from '../../lib/phone';
 import StaffImportModal from './StaffImportModal';
@@ -11,7 +11,10 @@ export default function TeachersTab() {
   const [error, setError] = useState('');
   const [modal, setModal] = useState(null); // null | 'add' | teacher object being edited
   const [importOpen, setImportOpen] = useState(false);
-  const [form, setForm] = useState({ name: '', email: '', phone: '', password: '', role: 'teacher' });
+  const [form, setForm] = useState({ name: '', email: '', phone: '', password: '', role: 'teacher', whatsapp_number: '', whatsapp_opt_in: true });
+  const [notice, setNotice] = useState('');
+  const [autoOptIn, setAutoOptIn] = useState(null);
+  const [bulkBusy, setBulkBusy] = useState(false);
 
   const load = async () => {
     setLoading(true);
@@ -26,14 +29,60 @@ export default function TeachersTab() {
 
   useEffect(() => {
     load();
+    apiRequest('/api/academics/staff-whatsapp-settings').then((s) => setAutoOptIn(s.staff_auto_opt_in)).catch(() => {});
   }, []);
 
+  const notOptedIn = teachers.filter((t) => t.whatsapp_opt_in_status !== 'OPTED_IN');
+
+  // Bug 1: opt everyone in at once. Staff who replied STOP themselves are skipped.
+  const optInAll = async () => {
+    const eligible = notOptedIn.filter((t) => !t.whatsapp_opted_out_self && (t.whatsapp_number || t.phone));
+    if (!eligible.length) {
+      setNotice('Everyone who can be opted in already is.');
+      return;
+    }
+    if (!confirm(`Turn on WhatsApp alerts for ${eligible.length} staff member${eligible.length === 1 ? '' : 's'}? Their phone number is used as the WhatsApp number when none is set. Staff who replied STOP on WhatsApp are skipped.`)) return;
+    setBulkBusy(true);
+    setError('');
+    try {
+      const r = await apiRequest('/api/academics/teachers/whatsapp-opt-in-bulk', { method: 'POST', body: {} });
+      const skipped = r.skipped?.length ? ` Skipped: ${r.skipped.map((t) => `${t.name} (${t.reason})`).join(', ')}.` : '';
+      setNotice(`WhatsApp alerts turned on for ${r.opted_in} staff member${r.opted_in === 1 ? '' : 's'}.${skipped}`);
+      load();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const toggleAutoOptIn = async (e) => {
+    const on = e.target.checked;
+    setAutoOptIn(on);
+    try {
+      await apiRequest('/api/academics/staff-whatsapp-settings', { method: 'PUT', body: { staff_auto_opt_in: on } });
+    } catch (err) {
+      setAutoOptIn(!on);
+      setError(err.message);
+    }
+  };
+
   const openAdd = () => {
-    setForm({ name: '', email: '', phone: '', password: '', role: 'teacher' });
+    setForm({ name: '', email: '', phone: '', password: '', role: 'teacher', whatsapp_number: '', whatsapp_opt_in: true });
     setModal('add');
   };
   const openEdit = (t) => {
-    setForm({ name: t.name, email: t.email, phone: t.phone, password: '', role: t.role });
+    setForm({
+      name: t.name,
+      email: t.email,
+      phone: t.phone,
+      password: '',
+      role: t.role,
+      // Empty box = same as phone.
+      whatsapp_number: t.whatsapp_number && t.whatsapp_number !== t.phone ? t.whatsapp_number : '',
+      whatsapp_opt_in: t.whatsapp_opt_in_status === 'OPTED_IN',
+      whatsapp_opted_out_self: t.whatsapp_opted_out_self,
+    });
     setModal(t);
   };
 
@@ -44,11 +93,17 @@ export default function TeachersTab() {
       setError('Enter a valid phone number (10 digits, optionally with +91).');
       return;
     }
+    const wa = form.whatsapp_number.trim() ? normalizePhone(form.whatsapp_number) : '';
+    if (wa === null) {
+      setError('Enter a valid WhatsApp number (10 digits, optionally with +91), or leave it empty to use the phone.');
+      return;
+    }
+    const waBody = { whatsapp_number: wa, whatsapp_opt_in: form.whatsapp_opt_in };
     try {
       if (modal === 'add') {
-        await apiRequest('/api/academics/teachers', { method: 'POST', body: { ...form, phone: normalized } });
+        await apiRequest('/api/academics/teachers', { method: 'POST', body: { name: form.name, email: form.email, password: form.password, role: form.role, phone: normalized, ...waBody } });
       } else {
-        await apiRequest(`/api/academics/teachers/${modal.id}`, { method: 'PATCH', body: { name: form.name, phone: normalized } });
+        await apiRequest(`/api/academics/teachers/${modal.id}`, { method: 'PATCH', body: { name: form.name, phone: normalized, ...waBody } });
       }
       setModal(null);
       load();
@@ -81,7 +136,10 @@ export default function TeachersTab() {
             className="w-full pl-9 pr-3 py-2 text-sm rounded-lg bg-white border border-cream-deep focus:outline-none focus:ring-2 focus:ring-terracotta/40"
           />
         </div>
-        <button onClick={() => setImportOpen(true)} className="ml-auto inline-flex items-center gap-1.5 text-sm font-medium px-3.5 py-2 rounded-lg border border-cream-deep text-ink hover:bg-cream-deep/40 transition">
+        <button onClick={optInAll} disabled={bulkBusy} className="ml-auto inline-flex items-center gap-1.5 text-sm font-medium px-3.5 py-2 rounded-lg border border-cream-deep text-ink hover:bg-cream-deep/40 transition disabled:opacity-50">
+          <MessageCircle className="w-4 h-4" /> {bulkBusy ? 'Turning on…' : `Opt in all staff on WhatsApp${notOptedIn.length ? ` (${notOptedIn.length})` : ''}`}
+        </button>
+        <button onClick={() => setImportOpen(true)} className="inline-flex items-center gap-1.5 text-sm font-medium px-3.5 py-2 rounded-lg border border-cream-deep text-ink hover:bg-cream-deep/40 transition">
           <UploadCloud className="w-4 h-4" /> Import staff
         </button>
         <button onClick={openAdd} className="inline-flex items-center gap-1.5 text-sm font-medium px-3.5 py-2 rounded-lg bg-terracotta text-primary-foreground hover:bg-terracotta-deep transition">
@@ -90,6 +148,16 @@ export default function TeachersTab() {
       </div>
 
       {error && <div className="rounded-xl bg-destructive/10 border border-destructive/20 px-4 py-3 text-sm text-destructive">{error}</div>}
+      {notice && <div className="rounded-xl bg-cream-deep/40 border border-cream-deep px-4 py-3 text-sm text-ink">{notice}</div>}
+      {autoOptIn !== null && (
+        <label className="flex items-start gap-2 text-sm text-ink">
+          <input type="checkbox" checked={autoOptIn} onChange={toggleAutoOptIn} className="w-4 h-4 mt-0.5 accent-terracotta" />
+          <span>
+            Turn on WhatsApp alerts automatically when a staff member messages the school number
+            <span className="block text-xs text-ink-soft">Their number is matched to their staff record and they get the staff menu, never the admission assistant. Anyone who replied STOP stays off.</span>
+          </span>
+        </label>
+      )}
 
       <div className="rounded-2xl bg-white border border-cream-deep/70 overflow-hidden">
         <div className="overflow-x-auto">
@@ -100,14 +168,15 @@ export default function TeachersTab() {
                 <th className="text-left font-medium text-xs uppercase tracking-wider text-ink-soft px-4 py-3 bg-cream-deep/40">Email</th>
                 <th className="text-left font-medium text-xs uppercase tracking-wider text-ink-soft px-4 py-3 bg-cream-deep/40">Phone</th>
                 <th className="text-left font-medium text-xs uppercase tracking-wider text-ink-soft px-4 py-3 bg-cream-deep/40">Role</th>
+                <th className="text-left font-medium text-xs uppercase tracking-wider text-ink-soft px-4 py-3 bg-cream-deep/40">WhatsApp alerts</th>
                 <th className="px-4 py-3 bg-cream-deep/40" />
               </tr>
             </thead>
             <tbody className="divide-y divide-cream-deep/60">
               {loading ? (
-                <tr><td className="px-4 py-4 text-ink-soft" colSpan={5}>Loading…</td></tr>
+                <tr><td className="px-4 py-4 text-ink-soft" colSpan={6}>Loading…</td></tr>
               ) : filtered.length === 0 ? (
-                <tr><td className="px-4 py-4 text-ink-soft" colSpan={5}>No teachers found.</td></tr>
+                <tr><td className="px-4 py-4 text-ink-soft" colSpan={6}>No teachers found.</td></tr>
               ) : (
                 filtered.map((t) => (
                   <tr key={t.id} className="hover:bg-cream-deep/20">
@@ -115,6 +184,15 @@ export default function TeachersTab() {
                     <td className="px-4 py-3 text-ink-soft">{t.email}</td>
                     <td className="px-4 py-3 text-ink-soft">{t.phone}</td>
                     <td className="px-4 py-3 text-ink-soft capitalize">{t.role}</td>
+                    <td className="px-4 py-3 whitespace-nowrap">
+                      {t.whatsapp_opt_in_status === 'OPTED_IN' ? (
+                        <span className="text-xs font-medium px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700">On{t.whatsapp_number && t.whatsapp_number !== t.phone ? ` · ${t.whatsapp_number}` : ''}</span>
+                      ) : t.whatsapp_opted_out_self ? (
+                        <span className="text-xs font-medium px-2 py-0.5 rounded-full bg-cream-deep/60 text-ink-soft" title="They replied STOP on WhatsApp">Off (replied STOP)</span>
+                      ) : (
+                        <span className="text-xs font-medium px-2 py-0.5 rounded-full bg-amber-50 text-amber-700">Off</span>
+                      )}
+                    </td>
                     <td className="px-4 py-3 text-right whitespace-nowrap">
                       <button onClick={() => openEdit(t)} className="p-1.5 text-ink-soft hover:text-terracotta-deep"><Pencil className="w-3.5 h-3.5" /></button>
                       {t.role !== 'principal' && (
@@ -156,6 +234,17 @@ export default function TeachersTab() {
                 <input value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} placeholder="Email" className="w-full px-3 py-2 rounded-lg border border-cream-deep text-sm" />
               )}
               <input value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} placeholder="Phone" className="w-full px-3 py-2 rounded-lg border border-cream-deep text-sm" />
+              <input value={form.whatsapp_number} onChange={(e) => setForm({ ...form, whatsapp_number: e.target.value })} placeholder="WhatsApp number (empty = same as phone)" inputMode="tel" className="w-full px-3 py-2 rounded-lg border border-cream-deep text-sm" />
+              <label className="flex items-start gap-2 text-sm text-ink">
+                <input type="checkbox" checked={form.whatsapp_opt_in} onChange={(e) => setForm({ ...form, whatsapp_opt_in: e.target.checked })} className="w-4 h-4 mt-0.5 accent-terracotta" />
+                <span>
+                  WhatsApp alerts (opted in)
+                  <span className="block text-xs text-ink-soft">Parent messages for their class, substitutions, payslips and school alerts come to this number.</span>
+                  {form.whatsapp_opted_out_self && !form.whatsapp_opt_in && (
+                    <span className="block text-xs text-amber-700">They replied STOP on WhatsApp. Turn this on only if they asked you to.</span>
+                  )}
+                </span>
+              </label>
               {modal === 'add' && (
                 <input value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} type="password" placeholder="Set a login password" className="w-full px-3 py-2 rounded-lg border border-cream-deep text-sm" />
               )}

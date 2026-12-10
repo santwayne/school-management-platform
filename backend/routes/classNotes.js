@@ -5,6 +5,7 @@ import { requireAuth, requirePrincipal } from '../middleware/auth.js';
 import { sendClassNoteNow } from '../services/classNoteService.js';
 import { sendTextMessage } from '../services/whatsappService.js';
 import { normalizePhone } from '../utils/phone.js';
+import { autoResolve } from '../services/opsService.js';
 
 const router = express.Router();
 
@@ -172,7 +173,7 @@ router.post('/teachers/:id/whatsapp', requireAuth, requirePrincipal, async (req,
 
   try {
     const result = await pool.query(
-      `UPDATE teachers SET whatsapp_number = $1, whatsapp_opt_in_status = 'OPTED_IN'
+      `UPDATE teachers SET whatsapp_number = $1, whatsapp_opt_in_status = 'OPTED_IN', whatsapp_opted_out_self = FALSE
        WHERE id = $2 AND school_id = $3
        RETURNING id, name, whatsapp_number, whatsapp_opt_in_status`,
       [normalizedNumber, id, schoolId]
@@ -180,6 +181,7 @@ router.post('/teachers/:id/whatsapp', requireAuth, requirePrincipal, async (req,
     if (result.rowCount === 0) {
       return res.status(404).json({ error: 'Teacher not found for this school' });
     }
+    await autoResolve(`staff_no_wa:${id}`, { schoolId, note: 'Staff WhatsApp number added' });
     res.json(result.rows[0]);
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -233,9 +235,10 @@ router.post('/teachers/whatsapp-opt-in', requireAuth, async (req, res) => {
     const { rows } = await pool.query(
       `UPDATE teachers SET
          whatsapp_number = COALESCE($1, whatsapp_number),
-         whatsapp_opt_in_status = $2
+         whatsapp_opt_in_status = $2,
+         whatsapp_opted_out_self = $4
        WHERE id = $3 RETURNING id, whatsapp_number, whatsapp_opt_in_status`,
-      [normalizedNumber, opt_in ? 'OPTED_IN' : 'OPTED_OUT', teacherId]
+      [normalizedNumber, opt_in ? 'OPTED_IN' : 'OPTED_OUT', teacherId, !opt_in]
     );
     res.json(rows[0]);
   } catch (err) {

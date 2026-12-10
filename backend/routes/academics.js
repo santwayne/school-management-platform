@@ -7,6 +7,7 @@ import { audit } from '../services/opsService.js';
 import { assertCapacity } from '../services/billingService.js';
 import { MAX_STAFF_IMPORT_ROWS, generateTempPassword, validateStaffRows, cleanStaffEmail } from '../utils/staffImport.js';
 import { send as sendNotification } from '../services/notificationService.js';
+import { setStaffWhatsApp, bulkOptInStaff } from '../services/staffWhatsappOptIn.js';
 
 const router = express.Router();
 
@@ -58,7 +59,9 @@ router.get('/teachers', requireAuth, async (req, res) => {
   const schoolId = req.user.school_id;
   try {
     const { rows } = await pool.query(
-      `SELECT id, name, email, phone, role, whatsapp_number, whatsapp_opt_in_status FROM teachers WHERE school_id = $1 ORDER BY name ASC`,
+      `SELECT id, name, email, phone, role, whatsapp_number, whatsapp_opt_in_status,
+              COALESCE(whatsapp_opted_out_self, FALSE) AS whatsapp_opted_out_self
+         FROM teachers WHERE school_id = $1 ORDER BY name ASC`,
       [schoolId]
     );
     res.json(rows);
@@ -569,7 +572,7 @@ router.post('/students/:id/link-parent', requireAuth, requirePrincipal, async (r
 // get created. Deliberately does NOT allow creating role='principal' through
 // this endpoint — that's a higher-trust action than adding regular staff.
 router.post('/teachers', requireAuth, requirePrincipal, async (req, res) => {
-  const { name, email, phone, password, role } = req.body;
+  const { name, email, phone, password, role, whatsapp_number, whatsapp_opt_in } = req.body;
   if (!name || !email || !phone || !password) {
     return res.status(400).json({ error: 'name, email, phone and password are all required' });
   }
@@ -578,13 +581,20 @@ router.post('/teachers', requireAuth, requirePrincipal, async (req, res) => {
     return res.status(400).json({ error: 'phone must be a valid Indian mobile number (10 digits, optionally with +91)' });
   }
   const finalRole = ['accountant', 'librarian', 'operator'].includes(role) ? role : 'teacher';
+  let waNumber = null;
+  if (whatsapp_number) {
+    waNumber = normalizePhone(whatsapp_number);
+    if (!waNumber) return res.status(400).json({ error: 'WhatsApp number must be a valid Indian mobile number (10 digits, optionally with +91)' });
+  }
+  const optIn = whatsapp_opt_in === true;
   // Accountant logins are unlimited on every plan — no capacity check here.
   try {
     const password_hash = await bcrypt.hash(password, 10);
     const result = await pool.query(
-      `INSERT INTO teachers (school_id, name, email, phone, password_hash, role)
-       VALUES ($1, $2, $3, $4, $5, $6) RETURNING id, name, email, phone, role, created_at`,
-      [req.user.school_id, name, email, normalizedPhone, password_hash, finalRole]
+      `INSERT INTO teachers (school_id, name, email, phone, password_hash, role, whatsapp_number, whatsapp_opt_in_status)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+       RETURNING id, name, email, phone, role, whatsapp_number, whatsapp_opt_in_status, created_at`,
+      [req.user.school_id, name, email, normalizedPhone, password_hash, finalRole, waNumber || (optIn ? normalizedPhone : null), optIn ? 'OPTED_IN' : 'OPTED_OUT']
     );
     await audit({ schoolId: req.user.school_id, actorType: 'user', actorId: req.user.teacher_id, action: 'staff.created', entityType: 'teacher', entityId: result.rows[0].id, detail: { name, email, role: finalRole } });
     res.status(201).json(result.rows[0]);
@@ -658,8 +668,60 @@ router.post('/teachers/bulk', requireAuth, requirePrincipal, async (req, res) =>
   }
 });
 
+// POST /api/academics/teachers/whatsapp-opt-in-bulk — opt in many staff at once
+// (bug 1). body: { teacher_ids?: number[] } — omitted = all staff. Their
+// phone is used as the WhatsApp number when none is set. Staff who replied
+// STOP themselves are skipped and listed.
+router.post('/teachers/whatsapp-opt-in-bulk', requireAuth, requirePrincipal, async (req, res) => {
+  const ids = req.body?.teacher_ids;
+  if (ids != null && (!Array.isArray(ids) || ids.some((i) => !Number.isInteger(Number(i))))) {
+    return res.status(400).json({ error: 'teacher_ids must be a list of staff ids' });
+  }
+  try {
+    res.json(await bulkOptInStaff({ schoolId: req.user.school_id, teacherIds: ids || null, actorId: req.user.teacher_id }));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// GET/PUT /api/academics/staff-whatsapp-settings — auto opt-in a staff
+// member the first time they message the school number (bug 2).
+router.get('/staff-whatsapp-settings', requireAuth, requirePrincipal, async (req, res) => {
+  try {
+    const r = await pool.query(`SELECT COALESCE(staff_auto_opt_in, TRUE) AS staff_auto_opt_in FROM school_settings WHERE school_id = $1`, [req.user.school_id]);
+    res.json({ staff_auto_opt_in: r.rows[0] ? r.rows[0].staff_auto_opt_in : true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.put('/staff-whatsapp-settings', requireAuth, requirePrincipal, async (req, res) => {
+  const on = req.body?.staff_auto_opt_in;
+  if (typeof on !== 'boolean') return res.status(400).json({ error: 'staff_auto_opt_in must be true or false' });
+  try {
+    await pool.query(
+      `INSERT INTO school_settings (school_id, staff_auto_opt_in) VALUES ($1, $2)
+       ON CONFLICT (school_id) DO UPDATE SET staff_auto_opt_in = EXCLUDED.staff_auto_opt_in, updated_at = NOW()`,
+      [req.user.school_id, on]
+    );
+    await audit({ schoolId: req.user.school_id, actorType: 'user', actorId: req.user.teacher_id, action: 'staff.whatsapp_auto_opt_in', detail: { note: `auto opt-in ${on ? 'ON' : 'OFF'}` } });
+    res.json({ staff_auto_opt_in: on });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 router.patch('/teachers/:id', requireAuth, requirePrincipal, async (req, res) => {
-  const { name, phone } = req.body;
+  const { name, phone, whatsapp_number, whatsapp_opt_in } = req.body;
+  if (whatsapp_opt_in !== undefined && typeof whatsapp_opt_in !== 'boolean') {
+    return res.status(400).json({ error: 'whatsapp_opt_in must be true or false' });
+  }
+  // Empty WhatsApp number = use the phone. A typed one must be valid.
+  let waNumber;
+  if (whatsapp_number) {
+    waNumber = normalizePhone(whatsapp_number);
+    if (!waNumber) return res.status(400).json({ error: 'WhatsApp number must be a valid Indian mobile number (10 digits, optionally with +91)' });
+  }
   // Only normalize/validate when phone was actually provided — leave it
   // COALESCE'd to the existing value otherwise. A provided-but-unparseable
   // phone is rejected outright rather than silently falling back to
@@ -681,12 +743,27 @@ router.patch('/teachers/:id', requireAuth, requirePrincipal, async (req, res) =>
     // have been copied onto PATCH too.
     const result = await pool.query(
       `UPDATE teachers SET name = COALESCE($1, name), phone = COALESCE($2, phone)
-       WHERE id = $3 AND school_id = $4 RETURNING id, name, email, phone, role`,
+       WHERE id = $3 AND school_id = $4 RETURNING id, name, email, phone, role, whatsapp_number, whatsapp_opt_in_status`,
       [name, normalizedPhone, req.params.id, req.user.school_id]
     );
     if (result.rowCount === 0) return res.status(404).json({ error: 'Staff member not found' });
     await audit({ schoolId: req.user.school_id, actorType: 'user', actorId: req.user.teacher_id, action: 'staff.edited', entityType: 'teacher', entityId: result.rows[0].id, detail: { name, phone: normalizedPhone } });
-    res.json(result.rows[0]);
+    let row = result.rows[0];
+    // Bug 1: WhatsApp number + opt-in from the Edit staff form.
+    if (whatsapp_opt_in !== undefined || waNumber) {
+      const optIn = whatsapp_opt_in !== undefined ? whatsapp_opt_in : row.whatsapp_opt_in_status === 'OPTED_IN';
+      const wa = await setStaffWhatsApp({
+        schoolId: req.user.school_id,
+        teacherId: row.id,
+        optIn,
+        // Opting in with the WhatsApp box empty = use the (possibly new) phone.
+        whatsappNumber: waNumber || (optIn && whatsapp_number === '' ? row.phone : undefined),
+        by: 'principal',
+        actorId: req.user.teacher_id,
+      });
+      if (wa) row = { ...row, whatsapp_number: wa.whatsapp_number, whatsapp_opt_in_status: wa.whatsapp_opt_in_status };
+    }
+    res.json(row);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

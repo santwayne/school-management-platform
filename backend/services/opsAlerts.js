@@ -111,8 +111,25 @@ export async function pushExceptionAlert(exceptionId, { now = new Date(), force 
   const recipients = await opsRecipients(e.school_id, e.severity);
   if (!recipients.length) return { skipped: 'no operator number or alerts turned off' };
 
+  // Bug 4 (Dec 10): the instant push (raiseException) and the health loop's
+  // sweep both saw whatsapp_pushed_at = NULL while the first send was still
+  // going, so "Attendance not marked" reached the operator twice. Claim the
+  // item atomically first: only one caller wins, across processes too.
+  if (!force) {
+    const claim = await pool.query(`UPDATE ops_exceptions SET whatsapp_pushed_at = NOW() WHERE id = $1 AND whatsapp_pushed_at IS NULL RETURNING id`, [e.id]);
+    if (!claim.rowCount) return { skipped: 'already pushed' };
+  }
+
   let sent = 0;
+  let alreadyAlerted = 0;
   for (const p of recipients) {
+    // Per item, per number: never send the same item to the same number
+    // twice in a day unless the earlier send failed (force included, so a
+    // manual "send now" right after the instant alert does not repeat it).
+    if (await alreadyAlertedToday(e.id, p.phone)) {
+      alreadyAlerted += 1;
+      continue;
+    }
     const [n] = await setMenu(e.school_id, p.phone, [{ type: 'exception', id: e.id, title: e.title }], { append: true });
     const detail = `${oneLine(e.body || e.title, 280)} (Item ${n})`;
     const out = await sendStaffWhatsApp({
@@ -130,9 +147,28 @@ export async function pushExceptionAlert(exceptionId, { now = new Date(), force 
     });
     if (out.ok) sent += 1;
   }
-  if (sent) await pool.query('UPDATE ops_exceptions SET whatsapp_pushed_at = NOW() WHERE id = $1', [e.id]);
-  await recordRun({ key: 'ops_alert_push', schoolId: e.school_id, status: sent ? 'success' : 'failed', startedAt, itemsTotal: recipients.length, itemsSucceeded: sent, itemsFailed: recipients.length - sent });
-  return { sent, recipients: recipients.length };
+  if (sent || alreadyAlerted) await pool.query('UPDATE ops_exceptions SET whatsapp_pushed_at = COALESCE(whatsapp_pushed_at, NOW()) WHERE id = $1', [e.id]);
+  // Nothing went out: release the claim so the health loop retries later.
+  else if (!force) await pool.query('UPDATE ops_exceptions SET whatsapp_pushed_at = NULL WHERE id = $1', [e.id]);
+  const failed = recipients.length - sent - alreadyAlerted;
+  await recordRun({ key: 'ops_alert_push', schoolId: e.school_id, status: failed && !sent && !alreadyAlerted ? 'failed' : 'success', startedAt, itemsTotal: recipients.length, itemsSucceeded: sent + alreadyAlerted, itemsFailed: failed });
+  return { sent, already_alerted: alreadyAlerted, recipients: recipients.length };
+}
+
+// An ops_alert for this item already reached (or is on its way to) this
+// number today.
+export async function alreadyAlertedToday(exceptionId, phone) {
+  const d = String(phone || '').replace(/\D/g, '');
+  if (!d) return false;
+  const r = await pool.query(
+    `SELECT 1 FROM staff_whatsapp_messages
+      WHERE kind = 'ops_alert' AND ref_type = 'ops_exception' AND ref_id = $1 AND direction = 'out'
+        AND status <> 'failed' AND regexp_replace(phone, '\\D', '', 'g') = $2
+        AND created_at > NOW() - INTERVAL '20 hours'
+      LIMIT 1`,
+    [exceptionId, d]
+  );
+  return r.rowCount > 0;
 }
 
 // Health-loop sweep: anything high/critical raised recently and not yet
