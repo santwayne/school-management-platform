@@ -1,4 +1,5 @@
 import pool from '../config/db.js';
+import { studentsInSchool } from '../utils/tenant.js';
 
 // ------------------------------------------------------------------
 // Shared master-data service for student/teacher profiles.
@@ -23,7 +24,11 @@ const SENSITIVE_PARENT_FIELDS = ['phone', 'email'];
  * student/parent viewing their own record.
  */
 export async function canViewSensitiveStudentData(schoolId, studentId, viewer) {
-  if (!viewer) return false;
+  if (!viewer || !schoolId) return false;
+  // Every role, the principal included, only sees students of their own
+  // school. This used to return true for any principal, so a principal at
+  // one school could read and rewrite children's records at every other.
+  if (!(await studentsInSchool(schoolId, studentId))) return false;
   if (viewer.role === 'super_admin' || viewer.role === 'principal') return true;
   if (viewer.role === 'student' && String(viewer.student_id) === String(studentId)) return true;
 
@@ -116,12 +121,17 @@ export async function upsertStudentProfile(schoolId, studentId, fields) {
     emergency_contact_phone, medical_notes, admission_date,
   } = fields;
 
+  // The row is only written when the student belongs to this school (the
+  // SELECT returns nothing otherwise), so a guessed id from another school
+  // gets null back instead of that school's record.
   const { rows } = await pool.query(
     `INSERT INTO student_profiles
        (school_id, student_id, photo_url, date_of_birth, gender, blood_group, address,
         emergency_contact_phone, medical_notes, admission_date)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+     SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10
+       FROM students WHERE id = $2 AND school_id = $1
      ON CONFLICT (student_id) DO UPDATE SET
+       school_id = EXCLUDED.school_id,
        photo_url = COALESCE(EXCLUDED.photo_url, student_profiles.photo_url),
        date_of_birth = COALESCE(EXCLUDED.date_of_birth, student_profiles.date_of_birth),
        gender = COALESCE(EXCLUDED.gender, student_profiles.gender),
@@ -136,7 +146,7 @@ export async function upsertStudentProfile(schoolId, studentId, fields) {
      blood_group || null, address ? JSON.stringify(address) : null,
      emergency_contact_phone || null, medical_notes || null, admission_date || null]
   );
-  return rows[0];
+  return rows[0] || null;
 }
 
 export async function upsertParentProfile(schoolId, studentId, fields) {
@@ -159,12 +169,13 @@ export async function upsertParentProfile(schoolId, studentId, fields) {
   const { rows } = await pool.query(
     `INSERT INTO parent_profiles
        (school_id, student_id, relation, name, photo_url, phone, email, occupation, is_primary_contact)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+     SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9
+       FROM students WHERE id = $2 AND school_id = $1
      RETURNING *`,
     [schoolId, studentId, relation || 'guardian', name, photo_url || null, phone || null,
      email || null, occupation || null, !!is_primary_contact]
   );
-  return rows[0];
+  return rows[0] || null;
 }
 
 export async function deleteParentProfile(schoolId, studentId, parentProfileId) {
@@ -221,8 +232,10 @@ export async function upsertTeacherProfile(schoolId, teacherId, fields) {
     `INSERT INTO teacher_profiles
        (school_id, teacher_id, photo_url, date_of_birth, gender, blood_group, address,
         emergency_contact_phone, qualifications, subjects_taught, joining_date)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+     SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11
+       FROM teachers WHERE id = $2 AND school_id = $1
      ON CONFLICT (teacher_id) DO UPDATE SET
+       school_id = EXCLUDED.school_id,
        photo_url = COALESCE(EXCLUDED.photo_url, teacher_profiles.photo_url),
        date_of_birth = COALESCE(EXCLUDED.date_of_birth, teacher_profiles.date_of_birth),
        gender = COALESCE(EXCLUDED.gender, teacher_profiles.gender),
@@ -239,5 +252,5 @@ export async function upsertTeacherProfile(schoolId, teacherId, fields) {
      qualifications ? JSON.stringify(qualifications) : null,
      subjects_taught ? JSON.stringify(subjects_taught) : null, joining_date || null]
   );
-  return rows[0];
+  return rows[0] || null;
 }

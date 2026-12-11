@@ -5,6 +5,7 @@ import { PutObjectCommand } from '@aws-sdk/client-s3';
 import pool from '../config/db.js';
 import { requireAuth, requirePrincipal } from '../middleware/auth.js';
 import { s3, s3PublicUrl } from '../utils/s3.js';
+import { teachersInSchool } from '../utils/tenant.js';
 import {
   getStudentProfile,
   upsertStudentProfile,
@@ -121,6 +122,7 @@ router.get('/students/:studentId', requireAuth, async (req, res) => {
 router.patch('/students/:studentId', requireAuth, requireStudentEditor, async (req, res) => {
   try {
     const updated = await upsertStudentProfile(req.user.school_id, req.params.studentId, req.body);
+    if (!updated) return res.status(404).json({ error: 'Student not found' });
     res.json(updated);
   } catch (err) {
     console.error('upsertStudentProfile error:', err);
@@ -133,6 +135,7 @@ router.post('/students/:studentId/photo', requireAuth, requireStudentEditor, han
   try {
     const photo_url = await uploadPhotoToS3(req.file, `students/${req.params.studentId}`);
     const updated = await upsertStudentProfile(req.user.school_id, req.params.studentId, { photo_url });
+    if (!updated) return res.status(404).json({ error: 'Student not found' });
     res.json(updated);
   } catch (err) {
     console.error('Student photo upload error:', err);
@@ -217,7 +220,9 @@ router.get('/students/:studentId/learning', requireAuth, requireSensitiveViewer,
 });
 router.put('/students/:studentId/learning', requireAuth, requireStudentEditor, async (req, res) => {
   try {
-    res.json(await saveLearningProfile(req.user.school_id, req.params.studentId, req.user.teacher_id, req.body || {}));
+    const saved = await saveLearningProfile(req.user.school_id, req.params.studentId, req.user.teacher_id, req.body || {});
+    if (!saved) return res.status(404).json({ error: 'Student not found' });
+    res.json(saved);
   } catch (err) {
     console.error('Save learning profile error:', err);
     res.status(500).json({ error: 'Failed to save learning profile' });
@@ -253,6 +258,7 @@ router.get('/students/:studentId/fees', requireAuth, async (req, res) => {
 router.post('/students/:studentId/parents', requireAuth, requireStudentEditor, async (req, res) => {
   try {
     const saved = await upsertParentProfile(req.user.school_id, req.params.studentId, req.body);
+    if (!saved) return res.status(404).json({ error: 'Student or parent not found' });
     res.json(saved);
   } catch (err) {
     console.error('upsertParentProfile error:', err);
@@ -307,7 +313,12 @@ router.patch('/teachers/:teacherId', requireAuth, async (req, res) => {
   if (!isSelf && !isAdmin) return res.status(403).json({ error: 'Not authorized to edit this profile' });
 
   try {
+    // A principal may only edit staff of their own school.
+    if (!(await teachersInSchool(req.user.school_id, req.params.teacherId))) {
+      return res.status(404).json({ error: 'Teacher not found' });
+    }
     const updated = await upsertTeacherProfile(req.user.school_id, req.params.teacherId, req.body);
+    if (!updated) return res.status(404).json({ error: 'Teacher not found' });
     res.json(updated);
   } catch (err) {
     console.error('upsertTeacherProfile error:', err);
@@ -322,8 +333,12 @@ router.post('/teachers/:teacherId/photo', requireAuth, handleUploadErrors, async
   if (!isSelf && !isAdmin) return res.status(403).json({ error: 'Not authorized to edit this profile' });
 
   try {
+    if (!(await teachersInSchool(req.user.school_id, req.params.teacherId))) {
+      return res.status(404).json({ error: 'Teacher not found' });
+    }
     const photo_url = await uploadPhotoToS3(req.file, `teachers/${req.params.teacherId}`);
     const updated = await upsertTeacherProfile(req.user.school_id, req.params.teacherId, { photo_url });
+    if (!updated) return res.status(404).json({ error: 'Teacher not found' });
     res.json(updated);
   } catch (err) {
     console.error('Teacher photo upload error:', err);

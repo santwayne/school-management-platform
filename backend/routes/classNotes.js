@@ -1,7 +1,7 @@
 import express from 'express';
 import { sendNoticeMessage } from '../services/staffAlerts.js';
 import pool from '../config/db.js';
-import { requireAuth, requirePrincipal } from '../middleware/auth.js';
+import { requireAuth, requirePrincipal, requireStaff } from '../middleware/auth.js';
 import { sendClassNoteNow } from '../services/classNoteService.js';
 import { sendTextMessage } from '../services/whatsappService.js';
 import { normalizePhone } from '../utils/phone.js';
@@ -10,7 +10,7 @@ import { autoResolve } from '../services/opsService.js';
 const router = express.Router();
 
 // POST /api/class-notes — create a note (teacher must be assigned to this class+subject, unless principal)
-router.post('/class-notes', requireAuth, async (req, res) => {
+router.post('/class-notes', requireAuth, requireStaff, async (req, res) => {
   const { class_id, subject_id, title, body_text, attachment_url } = req.body;
   const schoolId = req.user.school_id;
   const teacherId = req.user.teacher_id;
@@ -45,7 +45,7 @@ router.post('/class-notes', requireAuth, async (req, res) => {
 });
 
 // POST /api/class-notes/:id/send — fan out to all parents of students in that class, queued
-router.post('/class-notes/:id/send', requireAuth, async (req, res) => {
+router.post('/class-notes/:id/send', requireAuth, requireStaff, async (req, res) => {
   const { id } = req.params;
   const schoolId = req.user.school_id;
 
@@ -82,7 +82,7 @@ router.post('/class-notes/:id/send', requireAuth, async (req, res) => {
 });
 
 // GET /api/class-notes?class_id= — history + delivery status per note
-router.get('/class-notes', requireAuth, async (req, res) => {
+router.get('/class-notes', requireAuth, requireStaff, async (req, res) => {
   const schoolId = req.user.school_id;
   const { class_id } = req.query;
 
@@ -212,7 +212,7 @@ router.delete('/teachers/:id/whatsapp', requireAuth, requirePrincipal, async (re
 });
 
 // POST /api/teachers/whatsapp-opt-in — a teacher opts themself in/out (must originate from the user, not an admin)
-router.post('/teachers/whatsapp-opt-in', requireAuth, async (req, res) => {
+router.post('/teachers/whatsapp-opt-in', requireAuth, requireStaff, async (req, res) => {
   const { whatsapp_number, opt_in } = req.body;
   const teacherId = req.user.teacher_id;
 

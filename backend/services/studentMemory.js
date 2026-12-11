@@ -108,8 +108,8 @@ export async function reviewSessionIfDue(schoolId, studentId, sessionId) {
 export async function saveLearningProfile(schoolId, studentId, editorId, body) {
   const { rows } = await pool.query(
     `INSERT INTO student_learning_profiles (student_id, school_id, summary, strengths, struggles, interests, engagement, next_steps, edited_by)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
-     ON CONFLICT (student_id) DO UPDATE SET summary = EXCLUDED.summary, strengths = EXCLUDED.strengths, struggles = EXCLUDED.struggles,
+     SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9 FROM students WHERE id = $1 AND school_id = $2
+     ON CONFLICT (student_id) DO UPDATE SET school_id = EXCLUDED.school_id, summary = EXCLUDED.summary, strengths = EXCLUDED.strengths, struggles = EXCLUDED.struggles,
        interests = EXCLUDED.interests, engagement = EXCLUDED.engagement, next_steps = EXCLUDED.next_steps, edited_by = EXCLUDED.edited_by, updated_at = CURRENT_TIMESTAMP
      RETURNING summary, strengths, struggles, interests, engagement, next_steps, sessions_reviewed, updated_at`,
     [studentId, schoolId, String(body.summary || '').slice(0, 300), JSON.stringify(list(body.strengths)), JSON.stringify(list(body.struggles)), JSON.stringify(list(body.interests)), String(body.engagement || '').slice(0, 200), JSON.stringify(list(body.next_steps)), editorId]

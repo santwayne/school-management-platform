@@ -8,7 +8,7 @@ import Anthropic from '@anthropic-ai/sdk';
 // "3+ weeks sustained drift" framing, flagged/flag_reason, GET
 // /api/analytics/drift-alerts, and the Principal Dashboard UI all already
 // existed — confirmed the only existing writer anywhere in the codebase
-// was scripts/seedPankaj.js's demo data (class+subject-level, no student
+// was an old local demo seed's data (class+subject-level, no student
 // identity). This worker is the real writer.
 //
 // REVISED from a first pass that computed class+subject-level snapshots

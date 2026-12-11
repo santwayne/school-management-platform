@@ -1,6 +1,6 @@
 import express from 'express';
 import multer from 'multer';
-import { requireAuth } from '../middleware/auth.js';
+import { requireAuth, requireStaff } from '../middleware/auth.js';
 import { MediaError, TEACHING_MEDIA_MAX_BYTES, TEACHING_MEDIA_TYPES, storeTeachingMedia } from '../services/teachingMedia.js';
 
 const router = express.Router();
@@ -17,7 +17,7 @@ const upload = multer({
 // POST /api/teaching-media/upload (multipart, field "file") — returns
 // { url, name } to pass as attachment_url / attachment_name when creating
 // homework or a lesson plan.
-router.post('/upload', requireAuth, (req, res, next) => {
+router.post('/upload', requireAuth, requireStaff, (req, res, next) => {
   if (!['teacher', 'principal'].includes(req.user?.role)) return res.status(403).json({ error: 'Teacher or principal role required' });
   upload.single('file')(req, res, (err) => {
     if (err instanceof multer.MulterError) {

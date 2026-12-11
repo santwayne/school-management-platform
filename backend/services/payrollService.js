@@ -103,7 +103,7 @@ export async function preparePayroll(schoolId, period) {
     `SELECT t.id, t.name, t.role, t.bank_account_number, t.bank_ifsc,
             COALESCE(s.monthly_amount, rs.monthly_amount) AS monthly_amount
      FROM teachers t
-     LEFT JOIN teacher_salary s ON s.teacher_id = t.id
+     LEFT JOIN teacher_salary s ON s.teacher_id = t.id AND s.school_id = t.school_id
      LEFT JOIN role_salary_structures rs ON rs.school_id = t.school_id AND rs.role = t.role
      WHERE t.school_id = $1 AND t.role IN ('teacher', 'accountant', 'librarian', 'operator', 'principal') AND COALESCE(t.is_demo, FALSE) = FALSE
      ORDER BY t.name`,

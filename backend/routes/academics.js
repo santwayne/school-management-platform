@@ -1,7 +1,7 @@
 import express from 'express';
 import bcrypt from 'bcryptjs';
 import pool from '../config/db.js';
-import { requireAuth, requirePrincipal, requireLibrary } from '../middleware/auth.js';
+import { requireAuth, requirePrincipal, requireLibrary, requireStaff } from '../middleware/auth.js';
 import { normalizePhone } from '../utils/phone.js';
 import { audit } from '../services/opsService.js';
 import { assertCapacity } from '../services/billingService.js';
@@ -44,7 +44,7 @@ router.post('/classes', requireAuth, requirePrincipal, async (req, res) => {
 });
 
 // GET /api/academics/classes — list classes for this school
-router.get('/classes', requireAuth, async (req, res) => {
+router.get('/classes', requireAuth, requireStaff, async (req, res) => {
   const schoolId = req.user.school_id;
   try {
     const { rows } = await pool.query('SELECT * FROM classes WHERE school_id = $1 ORDER BY name ASC', [schoolId]);
@@ -55,7 +55,7 @@ router.get('/classes', requireAuth, async (req, res) => {
 });
 
 // GET /api/academics/teachers — list teachers for this school (for assignment dropdowns)
-router.get('/teachers', requireAuth, async (req, res) => {
+router.get('/teachers', requireAuth, requireStaff, async (req, res) => {
   const schoolId = req.user.school_id;
   try {
     const { rows } = await pool.query(
@@ -94,7 +94,7 @@ router.post('/subjects', requireAuth, requirePrincipal, async (req, res) => {
 });
 
 // GET /api/academics/subjects — list subjects for this school
-router.get('/subjects', requireAuth, async (req, res) => {
+router.get('/subjects', requireAuth, requireStaff, async (req, res) => {
   const schoolId = req.user.school_id;
   try {
     const { rows } = await pool.query('SELECT * FROM subjects WHERE school_id = $1 ORDER BY name ASC', [schoolId]);
@@ -146,7 +146,7 @@ router.post('/assign-teacher', requireAuth, requirePrincipal, async (req, res) =
 });
 
 // GET /api/academics/class/:classId/roster — students + subject-teacher grid in one call
-router.get('/class/:classId/roster', requireAuth, async (req, res) => {
+router.get('/class/:classId/roster', requireAuth, requireStaff, async (req, res) => {
   const { classId } = req.params;
   const schoolId = req.user.school_id;
 
@@ -280,7 +280,7 @@ router.post('/students/bulk', requireAuth, requirePrincipal, async (req, res) =>
 });
 
 // GET /api/academics/my-classes — a teacher's own assigned class/subject list
-router.get('/my-classes', requireAuth, async (req, res) => {
+router.get('/my-classes', requireAuth, requireStaff, async (req, res) => {
   const teacherId = req.user.teacher_id;
   const schoolId = req.user.school_id;
 
@@ -309,7 +309,7 @@ router.get('/my-classes', requireAuth, async (req, res) => {
 // class_subject_teachers — a teacher can teach a class without being its
 // incharge, or vice versa). Drives the "My Class" section in
 // TeacherPortal.jsx (Item 4 of the build spec).
-router.get('/my-incharge-classes', requireAuth, async (req, res) => {
+router.get('/my-incharge-classes', requireAuth, requireStaff, async (req, res) => {
   const teacherId = req.user.teacher_id;
   const schoolId = req.user.school_id;
 

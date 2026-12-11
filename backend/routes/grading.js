@@ -1,6 +1,6 @@
 import express from 'express';
 import pool from '../config/db.js';
-import { requireAuth, requirePrincipal } from '../middleware/auth.js';
+import { requireAuth, requirePrincipal, requireStaff, requireRoles } from '../middleware/auth.js';
 import { gradeAnswerSheetImage } from '../services/ocrGradingService.js';
 import { sendStudentNoteNow } from '../services/studentNoteService.js';
 import { audit } from '../services/opsService.js';
@@ -11,7 +11,7 @@ const MAX_IMAGE_BYTES = 8 * 1024 * 1024; // ~8MB raw, matches server.js JSON bod
 const ALLOWED_MEDIA_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
 
 // GET /api/grading/tests — list tests for this school (optionally ?class_id=)
-router.get('/tests', requireAuth, async (req, res) => {
+router.get('/tests', requireAuth, requireStaff, async (req, res) => {
   const { class_id } = req.query;
   try {
     const params = [req.user.school_id];
@@ -37,7 +37,7 @@ router.get('/tests', requireAuth, async (req, res) => {
 });
 
 // GET /api/grading/tests/:id — full test detail: questions + rubric (marks, not the answer key itself unless principal)
-router.get('/tests/:id', requireAuth, async (req, res) => {
+router.get('/tests/:id', requireAuth, requireStaff, async (req, res) => {
   // Students must never receive the answer key. This route previously had
   // only requireAuth, so a logged-in student could fetch correct_answer.
   if (req.user.role === 'student') return res.status(403).json({ error: 'Not allowed' });
@@ -58,7 +58,7 @@ router.get('/tests/:id', requireAuth, async (req, res) => {
 // PUT /api/grading/tests/:id/rubric — teacher/principal hand-edits the
 // answer key and marks per question (the AI-generated one is only a draft).
 // Replaces the whole rubric for the test in one transaction.
-router.put('/tests/:id/rubric', requireAuth, async (req, res) => {
+router.put('/tests/:id/rubric', requireAuth, requireStaff, async (req, res) => {
   if (req.user.role === 'student') return res.status(403).json({ error: 'Not allowed' });
   const items = Array.isArray(req.body?.items) ? req.body.items : null;
   if (!items || items.length === 0) return res.status(400).json({ error: 'items array required' });
@@ -98,7 +98,7 @@ router.put('/tests/:id/rubric', requireAuth, async (req, res) => {
 // POST /api/grading/submit — the main production path: teacher/principal
 // uploads a photo of a student's answer for one question, Claude vision
 // extracts + grades it in one pass, result lands in the pending-review queue.
-router.post('/submit', requireAuth, async (req, res) => {
+router.post('/submit', requireAuth, requireStaff, async (req, res) => {
   const { student_id, test_id, question_num, image_base64, media_type } = req.body;
 
   if (!student_id || !test_id || !question_num || !image_base64) {
@@ -163,7 +163,7 @@ router.post('/submit', requireAuth, async (req, res) => {
 
 // List submissions awaiting teacher confirmation. Nothing here is ever
 // auto-confirmed — a teacher must explicitly confirm or override.
-router.get('/pending', requireAuth, async (req, res) => {
+router.get('/pending', requireAuth, requireRoles('teacher', 'principal'), async (req, res) => {
   const school_id = req.user.school_id;
   try {
     const result = await pool.query(
@@ -185,7 +185,7 @@ router.get('/pending', requireAuth, async (req, res) => {
 });
 
 // Confirm (or override) a single graded answer.
-router.patch('/:id/confirm', requireAuth, async (req, res) => {
+router.patch('/:id/confirm', requireAuth, requireRoles('teacher', 'principal'), async (req, res) => {
   const { id } = req.params;
   const { final_score } = req.body;
   const teacher_id = req.user.teacher_id;
@@ -223,7 +223,7 @@ router.patch('/:id/confirm', requireAuth, async (req, res) => {
 });
 
 // GET /api/grading/results/:testId — final confirmed scores for a whole test (mark sheet view)
-router.get('/results/:testId', requireAuth, async (req, res) => {
+router.get('/results/:testId', requireAuth, requireStaff, async (req, res) => {
   try {
     const { rows } = await pool.query(
       `SELECT g.student_id, s.name AS student_name, g.question_num, g.final_score, g.score AS ai_score,

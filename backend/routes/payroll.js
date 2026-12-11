@@ -15,13 +15,17 @@ router.post('/salary', requireAuth, requireFinance, async (req, res) => {
   }
 
   try {
+    // Only staff of the caller's own school. teacher_salary is unique on
+    // teacher_id alone, so an unchecked id let one school set (and read)
+    // another school's salaries, which then fed that school's payroll.
     const { rows } = await pool.query(
       `INSERT INTO teacher_salary (school_id, teacher_id, monthly_amount)
-       VALUES ($1, $2, $3)
-       ON CONFLICT (teacher_id) DO UPDATE SET monthly_amount = EXCLUDED.monthly_amount
+       SELECT $1, $2, $3 FROM teachers WHERE id = $2 AND school_id = $1
+       ON CONFLICT (teacher_id) DO UPDATE SET school_id = EXCLUDED.school_id, monthly_amount = EXCLUDED.monthly_amount
        RETURNING *`,
       [schoolId, teacher_id, monthly_amount]
     );
+    if (!rows[0]) return res.status(404).json({ error: 'Teacher not found for this school' });
     res.status(201).json(rows[0]);
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -36,7 +40,7 @@ router.get('/salary', requireAuth, requireFinance, async (req, res) => {
               COALESCE(ts.monthly_amount, rs.monthly_amount) AS monthly_amount,
               (ts.monthly_amount IS NULL AND rs.monthly_amount IS NOT NULL) AS from_role
        FROM teachers t
-       LEFT JOIN teacher_salary ts ON ts.teacher_id = t.id
+       LEFT JOIN teacher_salary ts ON ts.teacher_id = t.id AND ts.school_id = t.school_id
        LEFT JOIN role_salary_structures rs ON rs.school_id = t.school_id AND rs.role = t.role
        WHERE t.school_id = $1 AND t.role != 'principal'
        ORDER BY t.name ASC`,
@@ -111,7 +115,7 @@ router.post('/run', requireAuth, requireFinance, async (req, res) => {
       `INSERT INTO teacher_salary_history (school_id, teacher_id, period, amount_paid, status)
        SELECT t.school_id, t.id, $1::varchar, eff.amount, 'PENDING'
        FROM teachers t
-       LEFT JOIN teacher_salary ts ON ts.teacher_id = t.id
+       LEFT JOIN teacher_salary ts ON ts.teacher_id = t.id AND ts.school_id = t.school_id
        LEFT JOIN role_salary_structures rs ON rs.school_id = t.school_id AND rs.role = t.role
        CROSS JOIN LATERAL (SELECT COALESCE(ts.monthly_amount, rs.monthly_amount) AS amount) eff
        WHERE t.school_id = $2 AND eff.amount IS NOT NULL
@@ -128,7 +132,7 @@ router.post('/run', requireAuth, requireFinance, async (req, res) => {
       `UPDATE teacher_salary_history h
        SET amount_paid = eff.amount
        FROM teachers t
-       LEFT JOIN teacher_salary ts ON ts.teacher_id = t.id
+       LEFT JOIN teacher_salary ts ON ts.teacher_id = t.id AND ts.school_id = t.school_id
        LEFT JOIN role_salary_structures rs ON rs.school_id = t.school_id AND rs.role = t.role
        CROSS JOIN LATERAL (SELECT COALESCE(ts.monthly_amount, rs.monthly_amount) AS amount) eff
        WHERE t.id = h.teacher_id AND h.school_id = $2 AND h.period = $1::varchar

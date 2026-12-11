@@ -1,7 +1,7 @@
 import express from 'express';
 import { sendNoticeMessage } from '../services/staffAlerts.js';
 import pool from '../config/db.js';
-import { requireAuth } from '../middleware/auth.js';
+import { requireAuth, requireStaff } from '../middleware/auth.js';
 import { sendTextMessage } from '../services/whatsappService.js';
 import { send as sendNotification } from '../services/notificationService.js';
 import { draftBroadcastMessage } from '../services/aiService.js';
@@ -78,7 +78,7 @@ async function assertCanSend(req, audience) {
 // History — reverse-chronological list of past broadcasts (mass blasts and
 // threaded messages alike — this is the flat log the original Compose/
 // History tabs use).
-router.get('/', requireAuth, async (req, res) => {
+router.get('/', requireAuth, requireStaff, async (req, res) => {
   const school_id = req.user.school_id;
   try {
     const result = await pool.query(
@@ -100,7 +100,7 @@ router.get('/', requireAuth, async (req, res) => {
 // GET /api/communications/threads — one row per class/individual thread
 // (thread_key IS NOT NULL), most recently active first. Powers the Messages
 // page's thread list.
-router.get('/threads', requireAuth, async (req, res) => {
+router.get('/threads', requireAuth, requireStaff, async (req, res) => {
   const school_id = req.user.school_id;
   try {
     const { rows } = await pool.query(
@@ -122,7 +122,7 @@ router.get('/threads', requireAuth, async (req, res) => {
 
 // GET /api/communications/threads/:threadKey — full message history for one
 // thread, oldest first (chat order), plus who each message went to.
-router.get('/threads/:threadKey', requireAuth, async (req, res) => {
+router.get('/threads/:threadKey', requireAuth, requireStaff, async (req, res) => {
   const school_id = req.user.school_id;
   const { threadKey } = req.params;
   try {
@@ -148,7 +148,7 @@ router.get('/threads/:threadKey', requireAuth, async (req, res) => {
 // breakdown for one broadcast (P-7: History's "Expand" previously only
 // toggled the message text, with no way to see which specific number
 // failed vs. delivered).
-router.get('/:id/recipients', requireAuth, async (req, res) => {
+router.get('/:id/recipients', requireAuth, requireStaff, async (req, res) => {
   const school_id = req.user.school_id;
   const { id } = req.params;
   try {
@@ -179,7 +179,7 @@ router.get('/:id/recipients', requireAuth, async (req, res) => {
 // never the ask (see communications.js's own note on why this composer
 // is intentionally manual) — automating the TYPING is. Nothing here sends
 // anything; it only returns text for the existing composer's textarea.
-router.post('/draft', requireAuth, async (req, res) => {
+router.post('/draft', requireAuth, requireStaff, async (req, res) => {
   const { prompt, audience_label } = req.body;
   if (!prompt || !prompt.trim()) {
     return res.status(400).json({ error: 'prompt is required' });
@@ -197,7 +197,7 @@ router.post('/draft', requireAuth, async (req, res) => {
   }
 });
 
-router.post('/send', requireAuth, async (req, res) => {
+router.post('/send', requireAuth, requireStaff, async (req, res) => {
   const school_id = req.user.school_id;
   const { audience, audience_label, message } = req.body;
 
