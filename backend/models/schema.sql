@@ -3193,3 +3193,44 @@ UPDATE admission_enquiries e
        notes = CONCAT_WS(E'\n', e.notes, 'Closed automatically: this number belongs to a staff member.')
  WHERE e.stage IN ('new', 'qualifying') AND e.converted_student_id IS NULL AND e.source = 'whatsapp'
    AND EXISTS (SELECT 1 FROM teachers t WHERE t.school_id = e.school_id AND (t.phone = e.phone OR t.whatsapp_number = e.phone));
+
+-- AI operator (Dec 12) ------------------------------------------------------
+-- Learns from how the operator handles each kind of inbox item. A kind the
+-- operator keeps dismissing without acting can close by itself, and a kind
+-- whose one-tap action the operator always runs can be done automatically,
+-- but only after the operator approves that once in the inbox or on
+-- WhatsApp. Every change is written to ai_operator_log.
+CREATE TABLE IF NOT EXISTS ai_operator_patterns (
+    id BIGSERIAL PRIMARY KEY,
+    school_id INT NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+    pattern_key VARCHAR(200) NOT NULL,
+    source VARCHAR(60) NOT NULL,
+    sample_title VARCHAR(255),
+    mode VARCHAR(10) NOT NULL DEFAULT 'watch', -- 'watch' | 'quiet' | 'auto'
+    mode_until TIMESTAMP,
+    auto_action VARCHAR(80),
+    decided_by INT REFERENCES teachers(id) ON DELETE SET NULL,
+    decided_at TIMESTAMP,
+    asked_kind VARCHAR(10), -- 'quiet' | 'auto' while a question is waiting
+    asked_at TIMESTAMP,
+    ask_exception_id BIGINT,
+    declined_until TIMESTAMP,
+    auto_failures INT NOT NULL DEFAULT 0,
+    stats JSONB NOT NULL DEFAULT '{}'::jsonb,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (school_id, pattern_key)
+);
+
+CREATE TABLE IF NOT EXISTS ai_operator_log (
+    id BIGSERIAL PRIMARY KEY,
+    school_id INT NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+    pattern_key VARCHAR(200),
+    kind VARCHAR(30) NOT NULL, -- 'asked' | 'quiet_on' | 'auto_on' | 'declined' | 'back_to_watch' | 'auto_done' | 'auto_failed' | 'demoted' | 'quiet_ended'
+    detail TEXT NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_ai_operator_log_school ON ai_operator_log(school_id, created_at DESC);
+
+INSERT INTO automation_registry (automation_key, display_name, category, expected_interval_minutes, critical, queue_name, job_name, record_every_minutes) VALUES
+  ('ai_operator', 'AI operator (learns from your inbox choices)', 'ops', 180, false, NULL, NULL, 360)
+ON CONFLICT (automation_key) DO NOTHING;

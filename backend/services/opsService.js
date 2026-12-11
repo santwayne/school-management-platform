@@ -1,4 +1,5 @@
 import pool from '../config/db.js';
+import { patternKeyOf, QUIETABLE_SEVERITIES, QUIET_NOTE_PREFIX } from '../utils/opsPattern.js';
 
 // ------------------------------------------------------------------
 // Operator Control Center — shared plumbing.
@@ -151,6 +152,13 @@ export async function raiseException({
     return null;
   }
   try {
+    // AI operator: a kind of low / medium item the operator agreed can close
+    // by itself is saved already closed (so it stays on record) and never
+    // pushed to WhatsApp. High and critical items always go through.
+    if (QUIETABLE_SEVERITIES.has(severity) && source !== 'ai_operator') {
+      const quietId = await saveIfQuieted({ schoolId, source, severity, title, body, entityType, entityId, suggestedAction, dedupeKey });
+      if (quietId) return quietId;
+    }
     const params = [
       schoolId,
       source,
@@ -193,6 +201,41 @@ export async function raiseException({
     console.error('[ops] raiseException failed:', err.message);
     return null;
   }
+}
+
+async function saveIfQuieted({ schoolId, source, severity, title, body, entityType, entityId, suggestedAction, dedupeKey }) {
+  let quiet;
+  try {
+    quiet = await pool.query(
+      `SELECT id, decided_at FROM ai_operator_patterns
+        WHERE school_id = $1 AND pattern_key = $2 AND mode = 'quiet' AND (mode_until IS NULL OR mode_until > NOW())`,
+      [schoolId, patternKeyOf({ source, dedupeKey, title })]
+    );
+  } catch {
+    return null; // table not there yet (migration not run): behave as before
+  }
+  if (!quiet.rowCount) return null;
+  if (dedupeKey) {
+    // Already open from before it was quieted: leave it to the normal path.
+    const open = await pool.query(`SELECT 1 FROM ops_exceptions WHERE school_id = $1 AND dedupe_key = $2 AND status IN ('open', 'snoozed')`, [schoolId, dedupeKey]);
+    if (open.rowCount) return null;
+    const recent = await pool.query(
+      `UPDATE ops_exceptions SET occurrences = occurrences + 1, last_seen_at = NOW(), title = $3, body = $4
+        WHERE id = (SELECT id FROM ops_exceptions WHERE school_id = $1 AND dedupe_key = $2 AND status = 'dismissed'
+                      AND resolution_note LIKE $5 AND last_seen_at > NOW() - INTERVAL '1 day' ORDER BY id DESC LIMIT 1)
+        RETURNING id`,
+      [schoolId, dedupeKey, title.slice(0, 255), body, `${QUIET_NOTE_PREFIX}%`]
+    );
+    if (recent.rowCount) return recent.rows[0].id;
+  }
+  const r = await pool.query(
+    `INSERT INTO ops_exceptions (school_id, source, severity, title, body, entity_type, entity_id, suggested_action, dedupe_key,
+                                 status, resolved_at, resolution_note, whatsapp_pushed_at)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'dismissed',NOW(),$10,NOW()) RETURNING id`,
+    [schoolId, source, severity, title.slice(0, 255), body, entityType, entityId, suggestedAction ? JSON.stringify(suggestedAction) : null, dedupeKey,
+     `${QUIET_NOTE_PREFIX}: you agreed this kind of item can close by itself`]
+  );
+  return r.rows[0].id;
 }
 
 // High / critical items go to the operator's WhatsApp straight away (W-03 /

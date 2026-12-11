@@ -11,6 +11,7 @@ import { schoolHasAi } from '../services/schoolPlans.js';
 import { istDayStart } from '../services/opsAlerts.js';
 import { digestPhoneClash } from '../utils/digestPhone.js';
 import { digestNumberWarnings } from '../utils/staffNumbers.js';
+import { overview as aiOperatorOverview, backToWatch } from '../services/aiOperator.js';
 
 const router = express.Router();
 router.use(requireAuth, requireOperator);
@@ -308,6 +309,26 @@ router.post('/exceptions/:id/action', async (req, res) => {
     const result = await runAction(action, { params: exc.suggested_action.params || {}, user: req.user, exception: exc });
     await audit({ schoolId: req.user.school_id, actorType: 'user', actorId: req.user.teacher_id, action: `exception.action.${action}`, entityType: 'ops_exception', entityId: exc.id, detail: { result } });
     res.json({ ok: true, result });
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+// ---------- AI operator ----------
+// What the AI operator learned from the operator's inbox choices, and the
+// switch to undo any of it.
+
+router.get('/ai-operator', async (req, res) => {
+  try {
+    res.json(await aiOperatorOverview(req.user.school_id));
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+router.post('/ai-operator/patterns/:id/watch', async (req, res) => {
+  try {
+    res.json(await backToWatch(req.user.school_id, Number(req.params.id), req.user));
   } catch (err) {
     sendError(res, err);
   }
