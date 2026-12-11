@@ -2,6 +2,7 @@ import express from 'express';
 import crypto from 'crypto';
 import pool from '../config/db.js';
 import { requireAuth, requirePrincipal, requireFinance } from '../middleware/auth.js';
+import { studentsInSchool } from '../utils/tenant.js';
 import { getAdapter, getVendorConfig } from '../services/gpsAdapters/index.js';
 import { checkBusProximityAndNotify } from '../services/busProximityService.js';
 import {
@@ -349,6 +350,12 @@ router.post('/fees', requireAuth, requireFinance, async (req, res) => {
     return res.status(400).json({ error: 'student_id, bus_id, monthly_fee and billing_month are required' });
   }
   try {
+    // The fee row is unique on (student_id, billing_month), so check both the
+    // student and the bus belong to this school before writing.
+    const bus = await pool.query('SELECT 1 FROM buses WHERE id = $1 AND school_id = $2', [bus_id, req.user.school_id]);
+    if (!bus.rowCount || !(await studentsInSchool(req.user.school_id, student_id))) {
+      return res.status(404).json({ error: 'Student or bus not found for this school' });
+    }
     const { rows } = await pool.query(
       `INSERT INTO student_transport_fees (school_id, student_id, bus_id, pickup_point, monthly_fee, billing_month)
        VALUES ($1,$2,$3,$4,$5,$6)

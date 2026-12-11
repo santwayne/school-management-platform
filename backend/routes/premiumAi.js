@@ -1,7 +1,7 @@
 import express from 'express';
 import pool from '../config/db.js';
 import { gradeAnswerSheetWithAI, generateTestWithRubric } from '../services/ocrGradingService.js';
-import { requireAuth } from '../middleware/auth.js';
+import { requireAuth, requireStaff } from '../middleware/auth.js';
 import { sendStudentNoteNow } from '../services/studentNoteService.js';
 
 const router = express.Router();
@@ -57,7 +57,7 @@ async function generateIntoTest(testId, { subject, chapter, difficulty, question
   }
 }
 
-router.post('/test/generate', requireAuth, async (req, res) => {
+router.post('/test/generate', requireAuth, requireStaff, async (req, res) => {
   const school_id = req.user.school_id;
   const { difficulty, class_id } = req.body;
   const subject = String(req.body.subject_id ?? '').trim();
@@ -90,7 +90,7 @@ router.post('/test/generate', requireAuth, async (req, res) => {
 });
 
 // Retry a test that failed (or got stuck because the server restarted mid-way).
-router.post('/test/:id/retry', requireAuth, async (req, res) => {
+router.post('/test/:id/retry', requireAuth, requireStaff, async (req, res) => {
   try {
     const r = await pool.query(
       `UPDATE generated_tests SET status = 'generating', error = NULL, created_at = CURRENT_TIMESTAMP
@@ -108,7 +108,7 @@ router.post('/test/:id/retry', requireAuth, async (req, res) => {
   }
 });
 
-router.post('/ocr/grade', requireAuth, async (req, res) => {
+router.post('/ocr/grade', requireAuth, requireStaff, async (req, res) => {
   const { student_id, test_id, question_num, ocr_text } = req.body;
 
   if (!student_id || !test_id || !question_num || !ocr_text) {

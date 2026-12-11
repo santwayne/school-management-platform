@@ -1,6 +1,6 @@
 import express from 'express';
 import pool from '../config/db.js';
-import { requireAuth } from '../middleware/auth.js';
+import { requireAuth, requireStaff } from '../middleware/auth.js';
 
 const router = express.Router();
 
@@ -11,7 +11,7 @@ const router = express.Router();
 // teacher_name stays NULL (LEFT JOIN) since an overall student-level
 // signal isn't tied to one teacher the way the original class+subject
 // design was.
-router.get('/drift-alerts', requireAuth, async (req, res) => {
+router.get('/drift-alerts', requireAuth, requireStaff, async (req, res) => {
   const school_id = req.user.school_id;
   try {
     const alerts = await pool.query(
@@ -52,7 +52,7 @@ router.get('/drift-alerts', requireAuth, async (req, res) => {
 //   class_subject_teachers); principals see the whole school — same
 //   role-scoping shape as the rest of this codebase's teacher-vs-principal
 //   views, even though drift-alerts above doesn't yet differentiate.
-router.get('/recurring-doubts', requireAuth, async (req, res) => {
+router.get('/recurring-doubts', requireAuth, requireStaff, async (req, res) => {
   const school_id = req.user.school_id;
   const MIN_STUDENTS = 3;
   try {

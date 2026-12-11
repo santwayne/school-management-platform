@@ -1,7 +1,7 @@
 import express from 'express';
 import bcrypt from 'bcryptjs';
 import pool from '../config/db.js';
-import { requireAuth, requirePrincipal } from '../middleware/auth.js';
+import { requireAuth, requirePrincipal, requireStaff } from '../middleware/auth.js';
 import { send as sendNotification } from '../services/notificationService.js';
 import { normalizePhone } from '../utils/phone.js';
 import { audit } from '../services/opsService.js';
@@ -305,7 +305,7 @@ router.get('/strength-report', requireAuth, requirePrincipal, async (req, res) =
 // ============================================================
 
 // Teacher or Principal adds an observation for a student in their own school.
-router.post('/observations', requireAuth, async (req, res) => {
+router.post('/observations', requireAuth, requireStaff, async (req, res) => {
   if (!['teacher', 'principal'].includes(req.user.role)) {
     return res.status(403).json({ error: 'Teacher or Principal role required' });
   }
@@ -332,7 +332,7 @@ router.post('/observations', requireAuth, async (req, res) => {
 
 // List observations for one student — used by both the teacher lookup view
 // and the admin "view student" modal in Manage School.
-router.get('/observations/student/:studentId', requireAuth, async (req, res) => {
+router.get('/observations/student/:studentId', requireAuth, requireStaff, async (req, res) => {
   if (!['teacher', 'principal'].includes(req.user.role)) {
     return res.status(403).json({ error: 'Teacher or Principal role required' });
   }

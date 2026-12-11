@@ -1,12 +1,12 @@
 import express from 'express';
 import pool from '../config/db.js';
-import { requireAuth, requireFinance } from '../middleware/auth.js';
+import { requireAuth, requireFinance, requireStaff } from '../middleware/auth.js';
 
 const router = express.Router();
 
 // Attendance report — per-student attendance % over a date range.
 // Available to Principal only (finance roles don't need student attendance).
-router.get('/attendance', requireAuth, async (req, res) => {
+router.get('/attendance', requireAuth, requireStaff, async (req, res) => {
   const school_id = req.user.school_id;
   const { from, to, class_id } = req.query;
   if (!from || !to) return res.status(400).json({ error: 'from and to dates are required' });
@@ -146,7 +146,7 @@ router.get('/payroll', requireAuth, requireFinance, async (req, res) => {
 });
 
 // Daily attendance % trend, last 30 days — powers the Admin Home chart.
-router.get('/attendance-trend', requireAuth, async (req, res) => {
+router.get('/attendance-trend', requireAuth, requireStaff, async (req, res) => {
   const school_id = req.user.school_id;
   try {
     const result = await pool.query(
@@ -188,7 +188,7 @@ router.get('/fees-trend', requireAuth, requireFinance, async (req, res) => {
 // homework posted). Deliberately does NOT include things with no real
 // backend yet (staff leave requests, granular per-teacher activity) —
 // see the PR notes for why those were left out rather than faked.
-router.get('/overview', requireAuth, async (req, res) => {
+router.get('/overview', requireAuth, requireStaff, async (req, res) => {
   const school_id = req.user.school_id;
   try {
     const todayAttendance = await pool.query(

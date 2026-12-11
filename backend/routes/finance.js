@@ -1,17 +1,26 @@
 import express from 'express';
 import pool from '../config/db.js';
-import { requireAuth, requirePrincipal, requireFinance } from '../middleware/auth.js';
+import { requireAuth, requirePrincipal, requireFinance, requireStaff } from '../middleware/auth.js';
+import { studentsInSchool } from '../utils/tenant.js';
 import { getCurrentAcademicYearStart, TUITION_ONLY_FILTER } from '../utils/academicYear.js';
 
 const router = express.Router();
 
 // Record a fee payment (parameterized queries, wrapped in a transaction).
-router.post('/fee/collect', requireAuth, async (req, res) => {
+// Principal or accountant only. Any login (a student included) used to be
+// able to record a cash payment, which cleared dues and stopped reminders.
+router.post('/fee/collect', requireAuth, requireFinance, async (req, res) => {
   const school_id = req.user.school_id;
   const { student_id, amount_paid, payment_mode, remarks, proof_photo } = req.body;
 
   if (!student_id || !amount_paid || !payment_mode) {
     return res.status(400).json({ error: 'student_id, amount_paid and payment_mode are required' });
+  }
+  if (!(Number(amount_paid) > 0)) {
+    return res.status(400).json({ error: 'amount_paid must be more than 0' });
+  }
+  if (!(await studentsInSchool(school_id, student_id))) {
+    return res.status(404).json({ error: 'Student not found for this school' });
   }
 
   const client = await pool.connect();
@@ -333,7 +342,7 @@ router.get('/fee/dashboard', requireAuth, requireFinance, async (req, res) => {
 // requested_by (text) is still written, from the resolved name, purely so
 // every existing reader of that column (GET /petty-cash, exports, ...) keeps
 // working unchanged.
-router.post('/petty-cash/request', requireAuth, async (req, res) => {
+router.post('/petty-cash/request', requireAuth, requireStaff, async (req, res) => {
   const school_id = req.user.school_id;
   const { staff_id, amount, purpose } = req.body;
 

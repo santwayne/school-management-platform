@@ -2,7 +2,8 @@ import express from 'express';
 import { istToday } from '../utils/aiAutomation.js';
 import pool from '../config/db.js';
 import { attendanceQueue, ESCALATION_DELAY_MS } from '../config/queue.js';
-import { requireAuth } from '../middleware/auth.js';
+import { requireAuth, requireStaff, requireRoles } from '../middleware/auth.js';
+import { studentsInSchool } from '../utils/tenant.js';
 import { sendTemplateMessage } from '../services/whatsappService.js';
 import { recordRun, raiseException, audit } from '../services/opsService.js';
 import { absenceAlertErrorSummary } from '../utils/absenceAlertSummary.js';
@@ -162,7 +163,9 @@ async function reportAbsenceAlertOutcome({ schoolId, notifications, unreachable,
 
 // Mark attendance & send the WhatsApp -> (delayed) voice-call escalation
 // flow for any student marked absent whose parent is OPTED_IN.
-router.post('/mark', requireAuth, async (req, res) => {
+// Teachers, the principal and the operator mark attendance. Students used to
+// be able to call this and mark anyone present or absent.
+router.post('/mark', requireAuth, requireRoles('teacher', 'principal', 'operator'), async (req, res) => {
   const school_id = req.user.school_id; // trust the token, not the body
   const { records } = req.body; // [{ student_id, status }]
 
@@ -171,6 +174,11 @@ router.post('/mark', requireAuth, async (req, res) => {
   }
   if (records.some((r) => !r || !r.student_id || !ATTENDANCE_STATUSES.includes(r.status))) {
     return res.status(400).json({ error: 'Each record needs a student_id and a status of present, absent or late' });
+  }
+  // attendance is unique on (student_id, date) with no school in it, so an
+  // id from another school would have rewritten that school's register.
+  if (!(await studentsInSchool(school_id, records.map((r) => r.student_id)))) {
+    return res.status(400).json({ error: 'Some students are not in your school' });
   }
 
   const client = await pool.connect();
@@ -253,7 +261,7 @@ router.post('/mark', requireAuth, async (req, res) => {
 // Today's attendance for every class in the school, for the principal's
 // Student Attendance page: how many are present, absent, late, and how many
 // have not been marked yet.
-router.get('/summary/today', requireAuth, async (req, res) => {
+router.get('/summary/today', requireAuth, requireStaff, async (req, res) => {
   try {
     const result = await pool.query(
       `SELECT c.id AS class_id, ${CLASS_LABEL_SQL} AS class_name,
@@ -277,7 +285,7 @@ router.get('/summary/today', requireAuth, async (req, res) => {
   }
 });
 
-router.get('/today/:classId', requireAuth, async (req, res) => {
+router.get('/today/:classId', requireAuth, requireStaff, async (req, res) => {
   const school_id = req.user.school_id;
   const { classId } = req.params;
   try {

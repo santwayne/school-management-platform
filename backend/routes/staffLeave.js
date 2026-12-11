@@ -10,7 +10,7 @@ async function planCoverForLeave(schoolId, leave) {
   for (const row of r.rows) await planSubstitutions(schoolId, row.d);
 }
 import pool from '../config/db.js';
-import { requireAuth, requirePrincipal } from '../middleware/auth.js';
+import { requireAuth, requirePrincipal, requireStaff } from '../middleware/auth.js';
 import { send as sendNotification } from '../services/notificationService.js';
 import { formatNotifyDate } from '../utils/notifyDate.js';
 import { overlapMessage } from '../utils/leaveOverlap.js';
@@ -33,7 +33,7 @@ function countDays(start, end) {
 
 // GET /api/staff-leave/balances — current teacher's balances for this year
 // (principal can pass ?teacher_id= to view someone else's)
-router.get('/balances', requireAuth, async (req, res) => {
+router.get('/balances', requireAuth, requireStaff, async (req, res) => {
   const year = Number(req.query.year) || new Date().getFullYear();
   const teacherId = req.user.role === 'principal' && req.query.teacher_id ? req.query.teacher_id : req.user.teacher_id;
 
@@ -86,7 +86,7 @@ router.put('/balances', requireAuth, requirePrincipal, async (req, res) => {
 });
 
 // POST /api/staff-leave/requests — a teacher applies for leave
-router.post('/requests', requireAuth, async (req, res) => {
+router.post('/requests', requireAuth, requireStaff, async (req, res) => {
   const { leave_type, start_date, end_date, reason } = req.body;
   if (!LEAVE_TYPES.includes(leave_type) || !start_date || !end_date) {
     return res.status(400).json({ error: 'leave_type (casual|sick|earned), start_date and end_date are required' });
@@ -136,7 +136,7 @@ router.post('/requests', requireAuth, async (req, res) => {
 
 // GET /api/staff-leave/requests — principal sees all staff requests (optional ?status=),
 // a teacher sees only their own
-router.get('/requests', requireAuth, async (req, res) => {
+router.get('/requests', requireAuth, requireStaff, async (req, res) => {
   const { status } = req.query;
   const params = [req.user.school_id];
   let where = 'sl.school_id = $1';

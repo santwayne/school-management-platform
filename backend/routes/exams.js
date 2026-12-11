@@ -1,6 +1,6 @@
 import express from 'express';
 import pool from '../config/db.js';
-import { requireAuth, requirePrincipal } from '../middleware/auth.js';
+import { requireAuth, requirePrincipal, requireStaff } from '../middleware/auth.js';
 import { send as sendNotification } from '../services/notificationService.js';
 import { isIsoDate } from '../utils/studyPlan.js';
 
@@ -35,7 +35,7 @@ async function teacherTeachesClassSubject(schoolId, classId, subjectId, teacherI
 // school; teachers only see exams for classes they're actually assigned to
 // (via class_subject_teachers), so the exam picker doesn't leak other
 // classes' exam names to a teacher who has no business seeing them.
-router.get('/', requireAuth, async (req, res) => {
+router.get('/', requireAuth, requireStaff, async (req, res) => {
   const schoolId = req.user.school_id;
   const { class_id } = req.query;
 
@@ -117,7 +117,7 @@ router.delete('/:id', requireAuth, requirePrincipal, async (req, res) => {
 // GET /api/exams/:id/marks?subject_id= — roster for the exam's class, each
 // row carrying any existing mark for that subject (so the entry grid can
 // pre-fill on repeat visits/edits).
-router.get('/:id/marks', requireAuth, async (req, res) => {
+router.get('/:id/marks', requireAuth, requireStaff, async (req, res) => {
   const schoolId = req.user.school_id;
   const { id } = req.params;
   const { subject_id } = req.query;
@@ -152,7 +152,7 @@ router.get('/:id/marks', requireAuth, async (req, res) => {
 
 // POST /api/exams/:id/marks — bulk upsert marks for one subject.
 // Body: { subject_id, marks: [{ student_id, marks_obtained, max_marks }] }
-router.post('/:id/marks', requireAuth, async (req, res) => {
+router.post('/:id/marks', requireAuth, requireStaff, async (req, res) => {
   const schoolId = req.user.school_id;
   const { id } = req.params;
   const { subject_id, marks } = req.body;
@@ -301,7 +301,7 @@ router.post('/:id/publish-result', requireAuth, requirePrincipal, async (req, re
 // studentPortal.js instead. (A student token happens to fail the teacher_id
 // check further down anyway, but that's incidental, not a real access
 // control guarantee, hence the explicit role check.)
-router.get('/:id/students/:studentId/report', requireAuth, async (req, res) => {
+router.get('/:id/students/:studentId/report', requireAuth, requireStaff, async (req, res) => {
   const schoolId = req.user.school_id;
   const { id, studentId } = req.params;
 

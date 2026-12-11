@@ -150,3 +150,23 @@ export function requireOperator(req, res, next) {
   }
   next();
 }
+
+// School staff only: keeps student logins out of staff endpoints (grading,
+// attendance marking, rosters, reports, messages). A student token carries
+// school_id, so requireAuth alone used to let it through.
+export function requireStaff(req, res, next) {
+  if (!req.user || req.user.role === 'student') {
+    return res.status(403).json({ error: 'School staff login required' });
+  }
+  next();
+}
+
+// Only the given staff roles, e.g. requireRoles('teacher', 'principal').
+export function requireRoles(...roles) {
+  return (req, res, next) => {
+    if (!req.user || !roles.includes(req.user.role)) {
+      return res.status(403).json({ error: `Allowed for: ${roles.join(', ')}` });
+    }
+    next();
+  };
+}
