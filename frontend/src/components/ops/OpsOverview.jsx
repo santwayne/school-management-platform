@@ -4,6 +4,7 @@ import { RefreshCw, Sparkles } from 'lucide-react';
 import { apiRequest } from '../../api';
 import { timeAgo, Light, SeverityChip, integrationLight, INTEGRATION_NAMES, ErrorBanner } from './opsUi';
 import TodayPlan from './TodayPlan';
+import AiOperatorLearned from './AiOperatorLearned';
 
 const CATEGORY_NAMES = {
   attendance: 'Attendance',
@@ -112,6 +113,8 @@ export default function OpsOverview() {
           </Link>
         </section>
       )}
+
+      <AiOperatorLearned />
 
       <section className="grid gap-6 lg:grid-cols-5">
         <div className="lg:col-span-2 space-y-3">

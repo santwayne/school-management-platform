@@ -4,6 +4,7 @@ import pool from '../config/db.js';
 import { connection } from '../config/queue.js';
 import { isStale, recordRun, raiseException, raiseExceptionForAllSchools, autoResolve } from '../services/opsService.js';
 import { pushPendingAlerts, runDeliveryWatchdog, runAttendanceNotMarkedCheck, expireStaleItems } from '../services/opsAlerts.js';
+import { runAiOperator } from '../services/aiOperator.js';
 
 // ------------------------------------------------------------------
 // Control Center health check.
@@ -336,6 +337,7 @@ export async function runHealthCheck(now = new Date()) {
       ['attendance-not-marked check', () => runAttendanceNotMarkedCheck(now)],
       ['instant alert sweep', () => pushPendingAlerts(now)],
       ['inbox auto-close', () => expireStaleItems()],
+      ['AI operator', () => runAiOperator({ now })],
     ]) {
       try {
         await fn();
